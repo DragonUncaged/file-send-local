@@ -1,0 +1,107 @@
+// The connection to the server. It only does discovery (who else is on this
+// network) and relays the WebRTC handshake; no file data goes through it.
+
+export type Peer = { id: string; name: string; kind: "desktop" | "phone" | "tablet" };
+
+type ServerMessage =
+  | { type: "hello"; self: Peer; peers: Peer[]; network: string; iceServers: string[] }
+  | { type: "join" | "update"; peer: Peer }
+  | { type: "leave"; id: string }
+  | { type: "signal"; from: string; data: unknown };
+
+export type SignalingEvents = {
+  /** Connected: the room as it is now. Fires again after every reconnect. */
+  onHello(self: Peer, network: string): void;
+  /** The list of other devices changed. */
+  onPeers(peers: Peer[]): void;
+  /** Another device sent handshake data. */
+  onSignal(from: Peer, data: unknown): void;
+  /** The connection dropped; a reconnect is under way. */
+  onOffline(): void;
+};
+
+export class Signaling {
+  iceServers: string[] = [];
+  private socket?: WebSocket;
+  private peers = new Map<string, Peer>();
+  private retryDelay = 1000;
+  /** The page is hidden for good or parked in the back/forward cache. */
+  private suspended = false;
+
+  constructor(
+    private name: string,
+    private kind: Peer["kind"],
+    private events: SignalingEvents,
+  ) {
+    // A page the browser keeps for the back button is frozen but its socket
+    // would stay open, and the device would linger in everyone's list.
+    window.addEventListener("pagehide", () => {
+      this.suspended = true;
+      this.socket?.close();
+    });
+    window.addEventListener("pageshow", () => {
+      this.suspended = false;
+      this.connect();
+    });
+    this.connect();
+  }
+
+  /** Relays handshake data to another device on this network. */
+  signal(to: string, data: unknown): void {
+    this.send({ type: "signal", to, data });
+  }
+
+  rename(name: string): void {
+    this.name = name;
+    this.send({ type: "rename", name });
+  }
+
+  private send(message: object): void {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify(message));
+    }
+  }
+
+  private connect(): void {
+    if (this.suspended || (this.socket && this.socket.readyState !== WebSocket.CLOSED)) return;
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const query = new URLSearchParams({ name: this.name, kind: this.kind });
+    const socket = new WebSocket(`${scheme}://${location.host}/api/ws?${query}`);
+    this.socket = socket;
+
+    socket.onmessage = (event) => this.handle(JSON.parse(event.data) as ServerMessage);
+    socket.onclose = () => {
+      if (this.socket !== socket) return; // a newer connection already took over
+      this.peers.clear();
+      this.events.onPeers([]);
+      this.events.onOffline();
+      // Back off so a server that is down is not hammered by every open tab.
+      setTimeout(() => this.connect(), this.retryDelay);
+      this.retryDelay = Math.min(this.retryDelay * 2, 15000);
+    };
+  }
+
+  private handle(message: ServerMessage): void {
+    switch (message.type) {
+      case "hello":
+        this.retryDelay = 1000;
+        this.iceServers = message.iceServers;
+        this.peers = new Map(message.peers.map((p) => [p.id, p]));
+        this.events.onHello(message.self, message.network);
+        break;
+      case "join":
+      case "update":
+        this.peers.set(message.peer.id, message.peer);
+        break;
+      case "leave":
+        this.peers.delete(message.id);
+        break;
+      case "signal": {
+        const from = this.peers.get(message.from);
+        if (from) this.events.onSignal(from, message.data);
+        return;
+      }
+    }
+    this.events.onPeers([...this.peers.values()]);
+  }
+}
