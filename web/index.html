@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="description" content="Share files and whole folders between devices on the same network, straight from the browser." />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <title>file-send-local</title>
+  </head>
+  <body>
+    <header>
+      <h1><img src="/icon.svg" alt="" width="28" height="28" /> file-send-local</h1>
+      <label class="me">
+        <span>This device</span>
+        <input id="name" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="network" />
+      </label>
+      <p id="network" class="muted"></p>
+    </header>
+
+    <main>
+      <section aria-labelledby="devices-title">
+        <h2 id="devices-title">Devices on your network</h2>
+        <p id="status" class="muted" role="status"></p>
+        <ul id="devices" class="cards"></ul>
+      </section>
+
+      <section aria-labelledby="transfers-title" id="transfers-section" hidden>
+        <h2 id="transfers-title">Transfers</h2>
+        <ul id="transfers" class="cards"></ul>
+      </section>
+    </main>
+
+    <footer class="muted">
+      Files and folders go directly from one device to the other. Nothing is uploaded to or stored on a server.
+    </footer>
+
+    <input id="pick-files" type="file" multiple hidden />
+    <input id="pick-folder" type="file" webkitdirectory hidden />
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
