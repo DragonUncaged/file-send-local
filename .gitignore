@@ -1,0 +1,8 @@
+# Build outputs
+bin/
+internal/webui/dist/
+
+# The web app has its own .gitignore for node_modules and dist
+
+.env
+.DS_Store
