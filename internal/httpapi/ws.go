@@ -37,14 +37,7 @@ type clientMessage struct {
 // handleWS connects one device: it joins the room of its network, hears who
 // else is there, and can pass handshake messages to them.
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	// Accept refuses pages from other sites: they could otherwise connect
-	// from a visitor's browser and list the devices on that visitor's
-	// network. Behind a proxy that rewrites Host, the original is honoured.
-	opts := &websocket.AcceptOptions{}
-	if host := s.forwardedHost(r); host != "" {
-		opts.OriginPatterns = []string{host}
-	}
-	conn, err := websocket.Accept(w, r, opts)
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: s.cfg.AllowedOrigins})
 	if err != nil {
 		return // Accept has already answered
 	}

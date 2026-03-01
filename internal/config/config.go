@@ -9,12 +9,6 @@ import (
 	"strings"
 )
 
-// defaultTrustedProxies covers a reverse proxy on the same host, in a
-// neighbouring container or on the private network of a hosting platform.
-// A client on the public internet never has one of these addresses, so it
-// cannot use a forwarded header to claim someone else's.
-const defaultTrustedProxies = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
-
 // defaultICEServers is one public STUN server. Devices on one network mostly
 // connect without it; it helps when the network hides local addresses.
 const defaultICEServers = "stun:stun.l.google.com:19302"
@@ -26,11 +20,12 @@ type Config struct {
 	// could set must not decide it.
 	TrustedProxies []netip.Prefix
 	// ClientIPHeader names the header a trusted proxy puts the client address
-	// in. X-Forwarded-For is read as a chain; any other name (Fly-Client-IP,
+	// in. X-Forwarded-For uses the rightmost address; any other name (Fly-Client-IP,
 	// CF-Connecting-IP) as a single address.
 	ClientIPHeader string
 	// ICEServers are handed to browsers for WebRTC connection setup.
-	ICEServers []string
+	ICEServers     []string
+	AllowedOrigins []string
 }
 
 func Load() (*Config, error) {
@@ -38,8 +33,9 @@ func Load() (*Config, error) {
 		Port:           getenv("PORT", "8080"),
 		ClientIPHeader: getenv("CLIENT_IP_HEADER", "X-Forwarded-For"),
 		ICEServers:     splitList(lookup("ICE_SERVERS", defaultICEServers)),
+		AllowedOrigins: splitList(os.Getenv("ALLOWED_ORIGINS")),
 	}
-	for _, entry := range splitList(lookup("TRUSTED_PROXIES", defaultTrustedProxies)) {
+	for _, entry := range splitList(os.Getenv("TRUSTED_PROXIES")) {
 		prefix, err := parsePrefix(entry)
 		if err != nil {
 			return nil, fmt.Errorf("TRUSTED_PROXIES: %w", err)
@@ -74,7 +70,7 @@ func getenv(key, fallback string) string {
 }
 
 // lookup differs from getenv for a variable that is set but empty: that is a
-// deliberate "none" (trust no proxy, use no STUN server), not a request for
+// deliberate "none" (use no STUN server), not a request for
 // the default.
 func lookup(key, fallback string) string {
 	if v, ok := os.LookupEnv(key); ok {

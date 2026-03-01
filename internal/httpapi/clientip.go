@@ -18,38 +18,22 @@ func (s *Server) clientIP(r *http.Request) netip.Addr {
 
 	if !strings.EqualFold(s.cfg.ClientIPHeader, "X-Forwarded-For") {
 		// A header the proxy sets to exactly the client address.
-		if ip, ok := parseIP(r.Header.Get(s.cfg.ClientIPHeader)); ok {
-			return ip
+		if values := r.Header.Values(s.cfg.ClientIPHeader); len(values) == 1 {
+			if ip, ok := parseIP(values[0]); ok {
+				return ip
+			}
 		}
 		return peer
 	}
 
-	// Every proxy appends the address it received the request from, so walk
-	// the chain backwards from the connection and stop at the first address
-	// that is not a trusted proxy. Anything left of it was written by the
-	// client and is ignored.
-	client := peer
-	chain := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-	for i := len(chain) - 1; i >= 0; i-- {
-		ip, ok := parseIP(chain[i])
-		if !ok {
-			break
-		}
-		client = ip
-		if !s.trusted(ip) {
-			break
+	values := r.Header.Values("X-Forwarded-For")
+	if len(values) > 0 {
+		last := values[len(values)-1]
+		if ip, ok := parseIP(last[strings.LastIndexByte(last, ',')+1:]); ok {
+			return ip
 		}
 	}
-	return client
-}
-
-// forwardedHost is the host the browser asked for when a trusted proxy
-// rewrote the Host header on the way in.
-func (s *Server) forwardedHost(r *http.Request) string {
-	if !s.trusted(remoteIP(r)) {
-		return ""
-	}
-	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	return peer
 }
 
 func (s *Server) trusted(ip netip.Addr) bool {

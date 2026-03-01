@@ -12,7 +12,7 @@ import (
 // removed by hand.
 func isolate(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"PORT", "CLIENT_IP_HEADER", "TRUSTED_PROXIES", "ICE_SERVERS"} {
+	for _, k := range []string{"PORT", "CLIENT_IP_HEADER", "TRUSTED_PROXIES", "ICE_SERVERS", "ALLOWED_ORIGINS"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -32,29 +32,8 @@ func TestLoadDefaults(t *testing.T) {
 		t.Errorf("ICE servers = %v", cfg.ICEServers)
 	}
 
-	trusted := func(ip string) bool {
-		addr := netip.MustParseAddr(ip)
-		for _, p := range cfg.TrustedProxies {
-			if p.Contains(addr) {
-				return true
-			}
-		}
-		return false
-	}
-	for ip, want := range map[string]bool{
-		"127.0.0.1":    true,
-		"::1":          true,
-		"10.1.2.3":     true,
-		"172.18.0.5":   true,
-		"192.168.1.20": true,
-		"fd00::1":      true,
-		"203.0.113.7":  false,
-		"172.32.0.1":   false,
-		"2001:db8::1":  false,
-	} {
-		if got := trusted(ip); got != want {
-			t.Errorf("default trust for %s = %v, want %v", ip, got, want)
-		}
+	if len(cfg.TrustedProxies) != 0 || len(cfg.AllowedOrigins) != 0 {
+		t.Errorf("default proxy and origin lists = %v and %v, want empty", cfg.TrustedProxies, cfg.AllowedOrigins)
 	}
 }
 

@@ -18,9 +18,8 @@ import (
 	"file-send-local/internal/hub"
 )
 
-// The test server is reached over loopback, which is a trusted proxy here
-// just as in the default configuration. A test therefore places a device on
-// a network by sending X-Forwarded-For, the way a real proxy would.
+// The test server explicitly trusts loopback, so tests can place devices on
+// different networks using X-Forwarded-For.
 const (
 	homeA = "203.0.113.7"
 	homeB = "198.51.100.9"
@@ -229,22 +228,16 @@ func TestClientIP(t *testing.T) {
 			want:       "198.51.100.9",
 		},
 		{
-			name:       "trusted proxies in the chain are skipped",
+			name:       "the last address is used even when it is trusted",
 			remoteAddr: "10.0.0.2:4000",
 			headers:    map[string][]string{"X-Forwarded-For": {"192.0.2.1", "198.51.100.9, 10.0.0.3"}},
-			want:       "198.51.100.9",
-		},
-		{
-			name:       "a chain of only trusted addresses ends at the first",
-			remoteAddr: "127.0.0.1:4000",
-			headers:    map[string][]string{"X-Forwarded-For": {"10.1.2.3"}},
-			want:       "10.1.2.3",
-		},
-		{
-			name:       "walk stops at an entry that is not an address",
-			remoteAddr: "127.0.0.1:4000",
-			headers:    map[string][]string{"X-Forwarded-For": {"198.51.100.9, unknown, 10.0.0.3"}},
 			want:       "10.0.0.3",
+		},
+		{
+			name:       "invalid last address falls back to the peer",
+			remoteAddr: "127.0.0.1:4000",
+			headers:    map[string][]string{"X-Forwarded-For": {"198.51.100.9, unknown"}},
+			want:       "127.0.0.1",
 		},
 		{
 			name:       "entries with a port",
@@ -313,7 +306,9 @@ func TestNoTrustedProxiesMeansHeadersAreNeverRead(t *testing.T) {
 }
 
 func TestOtherSitesCannotConnect(t *testing.T) {
-	srv := newServer(t, testConfig(), 8)
+	cfg := testConfig()
+	cfg.AllowedOrigins = []string{"https://send.example.com"}
+	srv := newServer(t, cfg, 8)
 	host := strings.TrimPrefix(srv.URL, "http://")
 
 	cases := []struct {
@@ -325,13 +320,13 @@ func TestOtherSitesCannotConnect(t *testing.T) {
 		{"no origin (not a browser)", http.Header{}, true},
 		{"another site", http.Header{"Origin": {"https://evil.example"}}, false},
 		{
-			"proxy that rewrote Host",
-			http.Header{"Origin": {"https://send.example.com"}, "X-Forwarded-Host": {"send.example.com"}},
+			"explicitly allowed public origin",
+			http.Header{"Origin": {"https://send.example.com"}},
 			true,
 		},
 		{
-			"another site behind that proxy",
-			http.Header{"Origin": {"https://evil.example"}, "X-Forwarded-Host": {"send.example.com"}},
+			"forwarded host cannot add an origin",
+			http.Header{"Origin": {"https://evil.example"}, "X-Forwarded-Host": {"evil.example"}},
 			false,
 		},
 	}

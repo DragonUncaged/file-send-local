@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatSize, numbered, safePath } from "./paths";
+import { formatSize, numbered, ReceivePaths, safePath } from "./paths";
 
 describe("safePath", () => {
   test.each([
@@ -44,6 +44,17 @@ test("numbered keeps the extension", () => {
   expect(numbered("archive.tar.gz", 3)).toBe("archive.tar (3).gz");
   expect(numbered("photos", 2)).toBe("photos (2)");
   expect(numbered(".gitignore", 2)).toBe(".gitignore (2)");
+});
+
+test.each([
+  ["a".repeat(251), "A".repeat(247)],
+  ["a".repeat(245) + "😀ab", "A".repeat(245)],
+])("keeps case-only collisions within the component limit", (stem, shortened) => {
+  const paths = new ReceivePaths();
+  const source = `${stem}.jpg`;
+  expect(new TextEncoder().encode(source)).toHaveLength(255);
+  expect(paths.allocate(`photos/${source}`, false)).toBe(`photos/${source}`);
+  expect(paths.allocate(`photos/${stem.toUpperCase()}.jpg`, false)).toBe(`photos/${shortened} (2).jpg`);
 });
 
 test("formatSize", () => {
