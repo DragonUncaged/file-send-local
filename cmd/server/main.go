@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -46,10 +47,15 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
+	listener, err := net.Listen(cfg.ListenNetwork, srv.Addr)
+	if err != nil {
+		return err
+	}
+
 	errc := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", srv.Addr, "client_ip_header", cfg.ClientIPHeader, "trusted_proxies", len(cfg.TrustedProxies))
-		errc <- srv.ListenAndServe()
+		slog.Info("listening", "addr", listener.Addr(), "network", cfg.ListenNetwork, "client_ip_header", cfg.ClientIPHeader, "trusted_proxies", len(cfg.TrustedProxies))
+		errc <- srv.Serve(listener)
 	}()
 
 	select {

@@ -14,7 +14,8 @@ import (
 const defaultICEServers = "stun:stun.l.google.com:19302"
 
 type Config struct {
-	Port string
+	Port          string
+	ListenNetwork string
 	// TrustedProxies are the reverse proxies whose forwarded headers are
 	// believed. Devices are grouped by client address, so a header anyone
 	// could set must not decide it.
@@ -31,9 +32,15 @@ type Config struct {
 func Load() (*Config, error) {
 	cfg := &Config{
 		Port:           getenv("PORT", "8080"),
+		ListenNetwork:  getenv("LISTEN_NETWORK", "tcp"),
 		ClientIPHeader: getenv("CLIENT_IP_HEADER", "X-Forwarded-For"),
 		ICEServers:     splitList(lookup("ICE_SERVERS", defaultICEServers)),
 		AllowedOrigins: splitList(os.Getenv("ALLOWED_ORIGINS")),
+	}
+	switch cfg.ListenNetwork {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, fmt.Errorf("LISTEN_NETWORK: unsupported network %q", cfg.ListenNetwork)
 	}
 	for _, entry := range splitList(os.Getenv("TRUSTED_PROXIES")) {
 		prefix, err := parsePrefix(entry)

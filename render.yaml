@@ -1,0 +1,22 @@
+# Render blueprint. Push this repo to GitHub, then on render.com:
+# New -> Blueprint -> pick the repo. There is nothing to fill in.
+# The free plan sleeps after 15 minutes without traffic (waking takes about a
+# minute) and runs a single instance, which is what this app needs: which
+# devices are on which network is kept in that one instance's memory.
+services:
+  - type: web
+    name: file-send-local
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/healthz
+    envVars:
+      - key: PORT
+        value: "8080"
+      # Public Render services sit behind Cloudflare, which sets this header
+      # to the visitor's address. Devices are grouped by it.
+      - key: CLIENT_IP_HEADER
+        value: CF-Connecting-IP
+      # Every connection to the service comes through Render's load balancer,
+      # so all of them are trusted to carry that header.
+      - key: TRUSTED_PROXIES
+        value: "0.0.0.0/0,::/0"

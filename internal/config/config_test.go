@@ -12,7 +12,7 @@ import (
 // removed by hand.
 func isolate(t *testing.T) {
 	t.Helper()
-	for _, k := range []string{"PORT", "CLIENT_IP_HEADER", "TRUSTED_PROXIES", "ICE_SERVERS", "ALLOWED_ORIGINS"} {
+	for _, k := range []string{"PORT", "LISTEN_NETWORK", "CLIENT_IP_HEADER", "TRUSTED_PROXIES", "ICE_SERVERS", "ALLOWED_ORIGINS"} {
 		t.Setenv(k, "")
 		os.Unsetenv(k)
 	}
@@ -25,8 +25,8 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != "8080" || cfg.ClientIPHeader != "X-Forwarded-For" {
-		t.Errorf("port %q, client IP header %q", cfg.Port, cfg.ClientIPHeader)
+	if cfg.Port != "8080" || cfg.ListenNetwork != "tcp" || cfg.ClientIPHeader != "X-Forwarded-For" {
+		t.Errorf("port %q, listener %q, client IP header %q", cfg.Port, cfg.ListenNetwork, cfg.ClientIPHeader)
 	}
 	if !reflect.DeepEqual(cfg.ICEServers, []string{"stun:stun.l.google.com:19302"}) {
 		t.Errorf("ICE servers = %v", cfg.ICEServers)
@@ -40,6 +40,7 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadOverrides(t *testing.T) {
 	isolate(t)
 	t.Setenv("PORT", "9000")
+	t.Setenv("LISTEN_NETWORK", "tcp4")
 	t.Setenv("CLIENT_IP_HEADER", "Fly-Client-IP")
 	t.Setenv("TRUSTED_PROXIES", " 10.0.0.7 , 2001:db8::/32,0.0.0.0/0 ")
 	t.Setenv("ICE_SERVERS", "stun:a.example:3478, stun:b.example:3478")
@@ -48,7 +49,7 @@ func TestLoadOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != "9000" || cfg.ClientIPHeader != "Fly-Client-IP" {
+	if cfg.Port != "9000" || cfg.ListenNetwork != "tcp4" || cfg.ClientIPHeader != "Fly-Client-IP" {
 		t.Errorf("cfg = %+v", cfg)
 	}
 	want := []netip.Prefix{
