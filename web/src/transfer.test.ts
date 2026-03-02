@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { Signaling } from "./signaling";
-import { Transfer, type Entry } from "./transfer";
+import { Transfer, Transfers, type Entry } from "./transfer";
 
 class TestChannel {
   onmessage?: (event: { data: string | ArrayBuffer }) => void;
@@ -36,6 +36,12 @@ class TestConnection {
 
   async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
     this.localDescription = description;
+  }
+
+  async setRemoteDescription(): Promise<void> {}
+
+  async createAnswer(): Promise<RTCSessionDescriptionInit> {
+    return { type: "answer" };
   }
 
   close(): void {}
@@ -141,4 +147,44 @@ test("cannot complete an accepted selection with missing entries", async () => {
 
   expect(instance.status).toBe("failed");
   expect(instance.error).toMatch(/incomplete/);
+});
+
+test.each([false, true])("keeps the receive slot after opening only if a valid offer arrives (%s)", async (sendOffer) => {
+  vi.useFakeTimers();
+  try {
+    const { instance, channel, closed } = transfer("receive");
+    const receiving = instance.runReceive();
+    if (sendOffer) channel.control({ t: "offer", name: "file", files: 1, dirs: 0, size: 1, single: true });
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await receiving;
+    expect(instance.status).toBe(sendOffer ? "offered" : "failed");
+    expect(closed).toHaveBeenCalledTimes(sendOffer ? 0 : 1);
+    if (sendOffer) instance.decline();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("limits the pending offers from one peer and leaves room for others", () => {
+  vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return new TestConnection(new TestChannel()); }));
+  const signaling = { iceServers: [], signal: vi.fn() } as unknown as Signaling;
+  const pending: Transfer[] = [];
+  const transfers = new Transfers(signaling, (instance) => pending.push(instance));
+  const first = { id: "first", name: "First peer", kind: "desktop" } as const;
+  const second = { id: "second", name: "Second peer", kind: "desktop" } as const;
+  const offer = { type: "offer" };
+
+  try {
+    for (let i = 0; i < 21; i++) transfers.handleSignal(first, { sid: String(i), sdp: offer });
+    transfers.handleSignal(second, { sid: "second", sdp: offer });
+    expect(pending.map((instance) => instance.peer.id)).toEqual(["first", "first", "second"]);
+
+    pending[0]!.cancel();
+    transfers.handleSignal(first, { sid: "new", sdp: offer });
+    expect(pending.at(-1)?.peer.id).toBe("first");
+    expect(pending).toHaveLength(4);
+  } finally {
+    for (const instance of pending) instance.cancel();
+  }
 });

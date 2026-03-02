@@ -65,6 +65,28 @@ async function walk(entry: FileSystemEntry, files: Selection["files"], dirs: str
   if (empty) dirs.push(path);
 }
 
+export async function fromDirectory(root: FileSystemDirectoryHandle): Promise<Selection> {
+  const files: Selection["files"] = [];
+  const dirs: string[] = [];
+
+  async function visit(directory: FileSystemDirectoryHandle, path: string): Promise<void> {
+    let empty = true;
+    for await (const child of directory.values()) {
+      empty = false;
+      const relative = `${path}/${child.name}`;
+      if (child.kind === "file") {
+        files.push({ path: relative, file: await (child as FileSystemFileHandle).getFile() });
+      } else {
+        await visit(child as FileSystemDirectoryHandle, relative);
+      }
+    }
+    if (empty) dirs.push(path);
+  }
+
+  await visit(root, root.name);
+  return describe(files, dirs);
+}
+
 function describe(files: Selection["files"], dirs: string[]): Selection {
   const tops = new Set([...files.map((f) => f.path), ...dirs].map((p) => p.split("/")[0]!));
   const single = files.length === 1 && dirs.length === 0 && !files[0]!.path.includes("/");

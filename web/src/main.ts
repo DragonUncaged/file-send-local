@@ -1,12 +1,9 @@
 import "./style.css";
 import { formatSize, safePath } from "./paths";
 import { Signaling, type Peer } from "./signaling";
-import { canSaveToFolder, download, downloadWorker, pickFolder, saveToFolder } from "./sink";
-import { canPickFolder, fromDrop, fromInput, type Selection } from "./source";
+import { canSaveToFolder, download, downloadBlocked, downloadWorker, pickFolder, saveToFolder } from "./sink";
+import { canPickFolder, fromDirectory, fromDrop, fromInput, type Selection } from "./source";
 import { Transfers, type Transfer } from "./transfer";
-
-/** Above this, a download that cannot stream to disk gets a warning. */
-const MEMORY_WARNING = 500 * 1024 * 1024;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nameInput = $<HTMLInputElement>("name");
@@ -79,9 +76,7 @@ let peers: Peer[] = [];
 let online = false;
 /** Which device the open file dialog is for. */
 let target: Peer | undefined;
-/** Whether downloads stream to disk; decided once the worker is known. */
-let streamsToDisk = false;
-void downloadWorker().then((worker) => (streamsToDisk = worker !== null));
+void downloadWorker();
 
 const signaling = new Signaling(nameInput.value, deviceKind(), {
   onHello(self, network) {
@@ -105,15 +100,19 @@ const transfers = new Transfers(signaling, showTransfer);
 function renderDevices(): void {
   deviceList.replaceChildren(...peers.map(deviceCard));
   if (!online) statusLine.textContent = "Connecting…";
-  else if (peers.length === 0) statusLine.textContent = "No other devices yet. Open this page on another device on the same network.";
-  else statusLine.textContent = "Pick what to send, or drop files and folders onto a device.";
+  else if (peers.length === 0) {
+    statusLine.textContent = "No other devices yet. Check that both devices are on the same network. On a hosted site, use IPv4 on both or IPv6 on both.";
+  } else statusLine.textContent = "Pick what to send, or drop files and folders onto a device.";
 }
 
 function deviceCard(peer: Peer): HTMLLIElement {
   const card = el("li", "card device");
   const actions = el("div", "actions");
   actions.append(button("Send files", () => pick(filePicker, peer), "primary"));
-  if (canPickFolder) actions.append(button("Send folder", () => pick(folderPicker, peer)));
+  if (canSaveToFolder) actions.append(button("Send folder", () => void sendDirectory(peer)));
+  if (canPickFolder) {
+    actions.append(button("Send folder from file list (skips empty folders)", () => pick(folderPicker, peer)));
+  }
   card.append(el("span", `kind ${peer.kind}`), el("strong", "", peer.name), actions);
 
   card.ondragover = (event) => {
@@ -124,9 +123,22 @@ function deviceCard(peer: Peer): HTMLLIElement {
   card.ondrop = async (event) => {
     event.preventDefault();
     card.classList.remove("drop");
-    if (event.dataTransfer) send(peer, await fromDrop(event.dataTransfer));
+    if (event.dataTransfer) await sendWhenRead(peer, fromDrop(event.dataTransfer));
   };
   return card;
+}
+
+async function sendWhenRead(peer: Peer, selection: Promise<Selection | null>): Promise<void> {
+  try {
+    const result = await selection;
+    if (result) send(peer, result);
+  } catch (error) {
+    statusLine.textContent = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function sendDirectory(peer: Peer): Promise<void> {
+  return sendWhenRead(peer, pickFolder("read").then((folder) => folder && fromDirectory(folder)));
 }
 
 function pick(picker: HTMLInputElement, peer: Peer): void {
@@ -173,6 +185,8 @@ function showTransfer(transfer: Transfer): void {
   /** A problem with this device's own answer, e.g. the folder picker failed. */
   let notice = "";
   let shownStatus: Transfer["status"] | undefined;
+  /** Why this page cannot download the transfer, once that is known. */
+  let blocked: string | null = null;
 
   const acceptInto = async (save: () => Promise<void>) => {
     try {
@@ -189,9 +203,11 @@ function showTransfer(transfer: Transfer): void {
       if (folder) await transfer.accept((entries) => saveToFolder(folder, entries));
     });
   const saveAsDownload = () =>
-    acceptInto(() => {
+    acceptInto(async () => {
+      const reason = await downloadBlocked(transfer.size);
+      if (reason) throw new Error(reason);
       const name = safePath(transfer.name).replaceAll("/", "_");
-      return transfer.accept((entries) => download(name, transfer.single, transfer.size, entries));
+      return transfer.accept((entries, signal) => download(name, transfer.single, transfer.size, entries, signal));
     });
 
   const update = () => {
@@ -216,9 +232,7 @@ function showTransfer(transfer: Transfer): void {
       failed: transfer.error || "The transfer failed.",
     };
     state.textContent = notice || text[status];
-    if (status === "offered" && !notice && !canSaveToFolder && !streamsToDisk && size > MEMORY_WARNING) {
-      state.textContent += " This browser has to hold all of it in memory before saving, which may not work for a transfer this large.";
-    }
+    if (status === "offered" && !notice && blocked) state.textContent += ` ${blocked}`;
 
     // Progress repaints many times a second. Swapping a button out between
     // press and release would swallow the click, so the buttons are only
@@ -227,6 +241,10 @@ function showTransfer(transfer: Transfer): void {
     shownStatus = status;
     actions.replaceChildren();
     if (status === "offered") {
+      void downloadBlocked(transfer.size).then((reason) => {
+        blocked = reason;
+        update();
+      });
       const downloadLabel = transfer.single ? "Download" : "Download as zip";
       if (canSaveToFolder) actions.append(button("Save to folder…", saveToPickedFolder, "primary"));
       actions.append(button(downloadLabel, saveAsDownload, canSaveToFolder ? "" : "primary"));

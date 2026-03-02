@@ -44,6 +44,7 @@ const MAX_CONTROL_LENGTH = MAX_CHUNK;
 const CONNECT_TIMEOUT = 30_000;
 /** Open transfers one page keeps; more offers than this are ignored. */
 const MAX_ACTIVE = 20;
+const MAX_PENDING_PER_PEER = 2;
 
 type Control =
   | { t: "offer"; name: string; files: number; dirs: number; size: number; single: boolean }
@@ -94,6 +95,12 @@ export class Transfers {
     if (!transfer) {
       // Only an offer starts a transfer, and only so many may be open.
       if (signal.sdp?.type !== "offer" || this.active.size >= MAX_ACTIVE) return;
+      let pending = 0;
+      for (const current of this.active.values()) {
+        if (current.direction === "receive" && current.peer.id === from.id &&
+            (current.status === "connecting" || current.status === "offered") &&
+            ++pending >= MAX_PENDING_PER_PEER) return;
+      }
       transfer = this.open("receive", from, signal.sid);
       void transfer.runReceive();
     }
@@ -142,12 +149,15 @@ export class Transfer {
   private expecting?: "offer" | "answer" | "entries" | "saved";
   private connectTimer: ReturnType<typeof setTimeout>;
   /** Re-checks flow control; set while the sender is waiting for room. */
-  private wake: () => void = () => {};
+  private wake?: () => void;
   private markOpen: () => void = () => {};
   private opened = new Promise<void>((resolve) => (this.markOpen = resolve));
-  private abort: (reason: Error) => void = () => {};
+  private lifetime = new AbortController();
   /** Rejects when the transfer ends early, so nothing waits forever. */
-  private aborted = new Promise<never>((_, reject) => (this.abort = reject));
+  private aborted = new Promise<never>((_, reject) => {
+    const { signal } = this.lifetime;
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 
   constructor(
     readonly direction: "send" | "receive",
@@ -167,7 +177,7 @@ export class Transfer {
       if (this.pc.connectionState === "failed") this.fail(new Error(`The connection to ${peer.name} was lost.`));
     };
     this.connectTimer = setTimeout(() => {
-      this.fail(new Error(`Could not connect to ${peer.name}. Both devices need to be on the same network.`));
+      this.fail(new Error(`Could not start a transfer with ${peer.name}. Check that both devices are on the same network.`));
     }, CONNECT_TIMEOUT);
   }
 
@@ -232,9 +242,9 @@ export class Transfer {
     while (this.channel!.bufferedAmount > BUFFER_HIGH ||
            this.sent - this.acked + bytes > WINDOW ||
            this.sentFrames - this.ackedFrames >= FRAME_WINDOW) {
-      await Promise.race([new Promise<void>((resolve) => (this.wake = resolve)), this.aborted]);
+      await this.waitForRoom();
     }
-    if (this.finished) throw new Error("The transfer has already ended.");
+    this.lifetime.signal.throwIfAborted();
     if (frame instanceof Uint8Array) this.channel!.send(frame);
     else {
       if (frame.t === "done") this.expecting = "saved";
@@ -242,6 +252,23 @@ export class Transfer {
     }
     this.sent += bytes;
     this.sentFrames++;
+  }
+
+  private waitForRoom(): Promise<void> {
+    const { signal } = this.lifetime;
+    signal.throwIfAborted();
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        this.wake = undefined;
+        reject(signal.reason);
+      };
+      this.wake = () => {
+        this.wake = undefined;
+        signal.removeEventListener("abort", abort);
+        resolve();
+      };
+      signal.addEventListener("abort", abort, { once: true });
+    });
   }
 
   // --- receiving -------------------------------------------------------
@@ -256,6 +283,7 @@ export class Transfer {
           (offer.single && (offer.files !== 1 || offer.dirs !== 0))) {
         throw new Error("Received an invalid transfer offer.");
       }
+      clearTimeout(this.connectTimer);
       this.name = Array.from(wellFormed(offer.name)).slice(0, 200).join("");
       this.files = offer.files;
       this.dirs = offer.dirs;
@@ -272,13 +300,13 @@ export class Transfer {
    * resolves once all of them are stored; each entry's data must be read to
    * its end before the next entry is requested.
    */
-  async accept(save: (entries: AsyncIterable<Entry>) => Promise<void>): Promise<void> {
+  async accept(save: (entries: AsyncIterable<Entry>, signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.status !== "offered") return;
     try {
       this.expecting = "entries";
       this.set("transferring");
       this.say({ t: "accept" });
-      await save(this.entries());
+      await save(this.entries(), this.lifetime.signal);
       if (!this.entriesCompleted) throw new Error("The transfer was not fully saved.");
       this.acknowledge();
       this.say({ t: "done" });
@@ -386,11 +414,11 @@ export class Transfer {
     channel.binaryType = "arraybuffer";
     channel.bufferedAmountLowThreshold = BUFFER_LOW;
     channel.onopen = () => {
-      clearTimeout(this.connectTimer);
+      if (this.direction === "send") clearTimeout(this.connectTimer);
       this.chunkSize = Math.min(MAX_CHUNK, this.pc.sctp?.maxMessageSize || SAFE_CHUNK);
       this.markOpen();
     };
-    channel.onbufferedamountlow = () => this.wake();
+    channel.onbufferedamountlow = () => this.wake?.();
     channel.onclose = () => this.fail(new Error(`${this.peer.name} disconnected.`));
     channel.onmessage = (event: MessageEvent<string | ArrayBuffer>) => this.receive(event.data);
   }
@@ -411,7 +439,7 @@ export class Transfer {
           }
           this.acked = this.bytes = message.bytes;
           this.ackedFrames = message.frames;
-          this.wake();
+          this.wake?.();
           this.onChange();
           return;
         case "cancel":
@@ -512,7 +540,7 @@ export class Transfer {
       this.error = error;
       clearTimeout(this.connectTimer);
       const reason = new Error(error || status);
-      this.abort(reason);
+      this.lifetime.abort(reason);
       this.inbox.fail(reason);
       // Closing the channel still delivers what was just said; closing the
       // connection at once would cut that off.

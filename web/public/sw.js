@@ -13,9 +13,15 @@ const pending = new Map();
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("message", (event) => {
-  const { id, filename, size, port } = event.data;
-  pending.set(id, { filename, size, port });
-  port.postMessage("ready");
+  const { id, filename, size, port, protocol } = event.data;
+  pending.set(id, { filename, size, port, protocol });
+  port.onmessage = ({ data }) => {
+    if (typeof data.error === "string") {
+      pending.delete(id);
+      port.close();
+    }
+  };
+  port.postMessage(protocol === 2 ? "ready-v2" : "ready");
 });
 
 self.addEventListener("fetch", (event) => {
@@ -40,28 +46,44 @@ self.addEventListener("fetch", (event) => {
     "X-Content-Type-Options": "nosniff",
   });
   if (download.size !== undefined) headers.set("Content-Length", String(download.size));
-  event.respondWith(new Response(pulledFrom(download.port), { headers }));
+  event.respondWith(new Response(pulledFrom(download.port, download.protocol), { headers }));
 });
 
 // The browser calls pull when it wants more, which is as fast as it can
 // write to disk; nothing is read from the page ahead of that.
-function pulledFrom(port) {
-  let deliver;
-  port.onmessage = (event) => deliver?.(event.data);
+function pulledFrom(port, protocol) {
+  let finishPull;
   return new ReadableStream({
-    pull(controller) {
+    start(controller) {
+      port.onmessage = ({ data }) => {
+        if (data === "ping") {
+          port.postMessage("pong");
+          return;
+        }
+        if (data.chunk) {
+          controller.enqueue(data.chunk);
+        } else {
+          if (typeof data.error === "string") controller.error(new Error(data.error));
+          else {
+            controller.close();
+            if (data.done && protocol === 2) port.postMessage("complete");
+          }
+          port.close();
+        }
+        finishPull?.();
+        finishPull = undefined;
+      };
+    },
+    pull() {
       return new Promise((resolve) => {
-        deliver = (data) => {
-          if (data.chunk) controller.enqueue(data.chunk);
-          else if (data.error) controller.error(new Error(data.error));
-          else controller.close();
-          resolve();
-        };
+        finishPull = resolve;
         port.postMessage("pull");
       });
     },
     cancel() {
       port.postMessage("cancel");
+      port.close();
+      finishPull?.();
     },
   });
 }
