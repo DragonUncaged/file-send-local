@@ -18,7 +18,8 @@ ensure-dist:
 server: ensure-dist
 	go build -o bin/file-send-local ./cmd/server
 
-build: web server
+build: web
+	$(MAKE) server
 
 run: build
 	./bin/file-send-local
