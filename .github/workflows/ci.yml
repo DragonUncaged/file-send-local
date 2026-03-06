@@ -13,37 +13,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  server:
-    name: Go
+  check:
+    name: Lint, types, tests, build
     runs-on: ubuntu-latest
+    services:
+      # The room tests run against a real Redis, as two servers sharing it.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TEST_REDIS_URL: redis://localhost:6379
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-      # The frontend build is embedded into the binary; a placeholder page is
-      # enough to compile and test the server on its own.
-      - run: make ensure-dist
-      - run: go vet ./...
-      - run: go test -race ./...
-
-  web:
-    name: Web
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
+      - uses: pnpm/action-setup@v4 # the version comes from packageManager in package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
-      - run: pnpm test
+      - run: pnpm typecheck
+      # Before the tests: one of them starts the built app.
       - run: pnpm build
+      - run: pnpm test
