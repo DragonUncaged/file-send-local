@@ -183,6 +183,11 @@ func TestRenameUpdatesTheRoom(t *testing.T) {
 		t.Errorf("renamed device was told about itself: %+v", got)
 	}
 
+	h.Rename(a, "Kitchen iPad")
+	if got := received(t, b); len(got) != 0 {
+		t.Errorf("a rename to the same name was announced: %+v", got)
+	}
+
 	c := join(t, h, "local", "C")
 	for _, p := range *received(t, c)[0].Peers {
 		if p.ID == a.ID() && p.Name != "Kitchen iPad" {

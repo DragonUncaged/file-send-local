@@ -18,8 +18,10 @@ import (
 const (
 	// outboxSize is how many messages may wait for one device. A device that
 	// falls further behind is disconnected rather than left with a stale
-	// view of the room; it reconnects and gets a fresh one.
-	outboxSize = 64
+	// view of the room; it reconnects and gets a fresh one. It is well above
+	// the burst one device may send (messageBurst in httpapi), so a device
+	// spending its whole allowance at once cannot push another one out.
+	outboxSize = 256
 	maxNameLen = 40
 )
 
@@ -133,7 +135,11 @@ func (h *Hub) Rename(c *Client, name string) {
 	if members[c.peer.ID] != c {
 		return
 	}
-	c.peer.Name = cleanName(name)
+	name = cleanName(name)
+	if name == c.peer.Name {
+		return // nothing changed, so there is nothing to tell the room
+	}
+	c.peer.Name = name
 	peer := c.peer
 	h.broadcast(members, c, message{Type: "update", Peer: &peer})
 }

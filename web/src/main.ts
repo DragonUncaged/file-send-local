@@ -231,7 +231,8 @@ function showTransfer(transfer: Transfer): void {
       cancelled: transfer.error || "Cancelled.",
       failed: transfer.error || "The transfer failed.",
     };
-    state.textContent = notice || text[status];
+    // A notice is about answering the offer; once that is settled the status speaks.
+    state.textContent = (status === "offered" && notice) || text[status];
     if (status === "offered" && !notice && blocked) state.textContent += ` ${blocked}`;
 
     // Progress repaints many times a second. Swapping a button out between

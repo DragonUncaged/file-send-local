@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -388,6 +389,50 @@ func TestMisbehavingDevicesAreDisconnected(t *testing.T) {
 		a.send(map[string]any{"type": "signal", "to": "x", "data": strings.Repeat("x", maxMessageBytes)})
 		if got := a.closeStatus(); got != websocket.StatusMessageTooBig {
 			t.Errorf("close status = %v, want %v", got, websocket.StatusMessageTooBig)
+		}
+	})
+
+	t.Run("message flood", func(t *testing.T) {
+		srv := newServer(t, testConfig(), 8)
+		a := connect(t, srv, "A", homeA)
+		b := connect(t, srv, "B", homeA)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			for i := 0; i < messageBurst*3; i++ {
+				if a.conn.Write(ctx, websocket.MessageText, []byte(`{"type":"rename","name":"x"}`)) != nil {
+					return
+				}
+			}
+		}()
+		if got := a.closeStatus(); got != websocket.StatusPolicyViolation {
+			t.Errorf("close status = %v, want %v", got, websocket.StatusPolicyViolation)
+		}
+		// The room hears the flooder leave.
+		for {
+			if m := b.next(); m.Type == "leave" {
+				if m.ID != a.self.ID {
+					t.Errorf("leave for %q, want the flooder", m.ID)
+				}
+				break
+			}
+		}
+	})
+
+	t.Run("a full burst to one device does not disconnect it", func(t *testing.T) {
+		srv := newServer(t, testConfig(), 8)
+		a := connect(t, srv, "A", homeA)
+		b := connect(t, srv, "B", homeA)
+		a.next() // B joined
+
+		// B reads nothing while A spends its whole allowance on it.
+		for i := 0; i < messageBurst; i++ {
+			a.send(map[string]any{"type": "signal", "to": b.self.ID, "data": i})
+		}
+		for i := 0; i < messageBurst; i++ {
+			if m := b.next(); m.Type != "signal" || string(m.Data) != strconv.Itoa(i) {
+				t.Fatalf("message %d to the receiver was %+v, want signal %d", i, m, i)
+			}
 		}
 	})
 
