@@ -54,8 +54,8 @@ make build                 # builds the web UI, embeds it, compiles the binary
 Open `http://localhost:8080` in two browser windows to try it on one machine.
 For other devices on your Wi-Fi, open `http://<this machine's LAN address>:8080`
 on each of them. That works with the limits a plain HTTP page brings: a device
-can receive at most 200 MB per transfer there, and Send folder uses the file
-list. Serve the app over HTTPS to lift both. See the tables below.
+can receive at most 200 MB per transfer there, and Send folder leaves out empty
+folders. Serve the app over HTTPS to lift both. See the tables below.
 
 For frontend work, run `make dev-api` and `make dev-web`. Vite serves the UI
 on port 5173 and proxies `/api`, including the WebSocket, to the Go server.
@@ -77,10 +77,10 @@ Sending a folder ([directory picker compatibility](https://developer.mozilla.org
 | Firefox on Android | files only from version 142 | no |
 | Safari on iPhone and iPad | files only from iOS 18.4 | no |
 
-**Send folder** uses directory traversal when available. **Send folder from
-file list (skips empty folders)** uses the browser’s folder input. You can
-choose it if the first picker refuses a folder, or when traversal is
-unavailable, including on plain HTTP LAN pages.
+**Send folder** uses the directory picker where the browser has one. Elsewhere,
+including on plain HTTP LAN pages, it uses the browser’s folder input, and empty
+folders are not sent. Chrome refuses to pick a few protected folders, such as
+Downloads. Drag such a folder onto the device instead.
 
 Older mobile versions may still show the Send folder button, because the browser
 reports the feature while ignoring it. There the picker offers files only, and

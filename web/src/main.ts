@@ -109,10 +109,9 @@ function deviceCard(peer: Peer): HTMLLIElement {
   const card = el("li", "card device");
   const actions = el("div", "actions");
   actions.append(button("Send files", () => pick(filePicker, peer), "primary"));
+  // The folder input cannot see empty folders, so it only stands in for a missing directory picker.
   if (canSaveToFolder) actions.append(button("Send folder", () => void sendDirectory(peer)));
-  if (canPickFolder) {
-    actions.append(button("Send folder from file list (skips empty folders)", () => pick(folderPicker, peer)));
-  }
+  else if (canPickFolder) actions.append(button("Send folder", () => pick(folderPicker, peer)));
   card.append(el("span", `kind ${peer.kind}`), el("strong", "", peer.name), actions);
 
   card.ondragover = (event) => {
