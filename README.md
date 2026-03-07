@@ -1,286 +1,160 @@
 # file-send-local
 
-Send files and whole folders between devices on the same network, from the
-browser. Open the page on two devices, pick a folder on one, accept on the
-other. The folder arrives with its subfolders and file names as they were.
+Send files and whole folders between devices on the same network, from the browser. You run one small server, open its
+page on two devices, pick something on one and accept it on the other.
 
-One small Go binary serves the web UI and helps devices find each other.
-The files go directly from one browser to the other over WebRTC. They never
-pass through the server and the server stores nothing.
+- The devices need only a browser.
+- Folders arrive with their subfolders and file names intact.
+- Files go directly from browser to browser. The server never sees or stores them.
+- Nothing is received until you accept it.
 
-## How it works
+## Install and run
 
-```
-  device A (browser)                              device B (browser)
-        │                                                │
-        │  WebSocket /api/ws        WebSocket /api/ws    │
-        └──────────────►  Go server  ◄───────────────────┘
-                          chi router
-                          ├── embedded web UI
-                          └── rooms in memory: who is on which network,
-                              relay of the WebRTC handshake
-
-        ◄═══════════ WebRTC data channel, device to device ═══════════►
-                     offer, accept, then the files in chunks
-```
-
-- **Discovery.** The server groups devices by the address they connect from.
-  Devices behind one public IPv4 address, or in one IPv6 /64, share a room
-  and see each other. Devices that reach the server from a private or
-  loopback address are on the server's own network and share the `local`
-  room, which is what you get when you run it on a laptop at home.
-- **Handshake.** The sender's browser opens a WebRTC connection to the
-  receiver's. The server relays the offer, the answer and the ICE candidates
-  between two devices in the same room, and nothing else.
-- **Transfer.** The sender describes what it wants to send. The receiver sees
-  who is sending, the name, the file count and the total size, and accepts or
-  declines. Files then travel in chunks of at most 64 KiB.
-- **Memory.** The sender reads 1 MiB of a file at a time and stops when the
-  channel buffer is full or when it is more than 16 MiB ahead of what the
-  receiver has written to disk. The receiver asks for the next chunk only
-  after it wrote the last one. During a 4.4 GiB transfer between two Chrome
-  instances, the busiest process of the receiving browser stayed between 280
-  and 320 MB and the sender's under 190 MB.
-
-## Run locally
-
-You need Go 1.26, Node 22 and pnpm.
+You need Git, Make, Go 1.26, Node 22 (22.13 or newer) and pnpm 11 (`npm install -g pnpm@11`). The Makefile uses Unix
+commands, so on Windows use WSL or Docker.
 
 ```bash
-make build                 # builds the web UI, embeds it, compiles the binary
-./bin/file-send-local      # http://localhost:8080
+git clone https://github.com/DragonUncaged/file-send-local.git
+cd file-send-local
+make build
+./bin/file-send-local
 ```
 
-Open `http://localhost:8080` in two browser windows to try it on one machine.
-For other devices on your Wi-Fi, open `http://<this machine's LAN address>:8080`
-on each of them. That works with the limits a plain HTTP page brings: a device
-can receive at most 200 MB per transfer there, and Send folder leaves out empty
-folders. Serve the app over HTTPS to lift both. See the tables below.
-
-For frontend work, run `make dev-api` and `make dev-web`. Vite serves the UI
-on port 5173 and proxies `/api`, including the WebSocket, to the Go server.
-
-## Folder sharing per browser
-
-Support is taken from MDN's browser compatibility data as of December 2026.
-I ran the transfers themselves in Chrome 159 on macOS only. The other rows
-say what each browser's APIs allow, and I have not run them there.
-
-Sending a folder ([directory picker compatibility](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker), [folder input compatibility](https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitdirectory)):
-
-| Browser | Pick a folder | Drop a folder |
-| --- | --- | --- |
-| Chrome, Edge on desktop | includes empty folders on HTTPS or localhost | yes |
-| Firefox on desktop | files only | yes |
-| Safari on macOS | files only | yes |
-| Chrome on Android | from version 132, includes empty folders on HTTPS or localhost where the directory picker is available | no drag and drop on phones |
-| Firefox on Android | files only from version 142 | no |
-| Safari on iPhone and iPad | files only from iOS 18.4 | no |
-
-**Send folder** uses the directory picker where the browser has one. Elsewhere,
-including on plain HTTP LAN pages, it uses the browser’s folder input, and empty
-folders are not sent. Chrome refuses to pick a few protected folders, such as
-Downloads. Drag such a folder onto the device instead.
-
-Older mobile versions may still show the Send folder button, because the browser
-reports the feature while ignoring it. There the picker offers files only, and
-whatever you pick is sent as loose files.
-
-Receiving a folder:
-
-| How it is saved | Where | Needs |
-| --- | --- | --- |
-| Written into a folder you choose, same structure | Chrome and Edge on desktop, Chrome on Android from 132 | HTTPS or localhost |
-| One zip download, streamed to disk | Chrome, Edge, Firefox, Safari | HTTPS or localhost |
-| One zip download, held in memory first, at most 200 MB per transfer | every browser | a plain HTTP page |
-
-The receiver can use **Save to folder** where the browser supports writing to
-a chosen directory, or **Download as zip** everywhere. A single loose file
-downloads as itself.
-
-On HTTPS and localhost, downloads stream to disk through `web/public/sw.js`
-and nothing is held in memory, whatever the size. If an older service worker
-is still active after an update, close other tabs for this site and reload.
-
-A page opened over plain HTTP on a LAN address has no service worker and no
-folder picker, because browsers offer both only on HTTPS and localhost. There
-the page holds the download in memory and then saves it, up to 200 MB per
-transfer. It refuses a larger transfer and says to open the app over HTTPS or
-localhost. Chrome also parks a download from a plain HTTP page until you press
-Keep.
-
-Things worth knowing:
-
-- Dragging and dropping a folder preserves empty subfolders where folder drop is supported.
-- Save to folder never overwrites. If the folder you choose already has
-  `photos`, the new one becomes `photos (2)`.
-- Known limitation: that check is safe between tabs of one site. If you open
-  the app under two different addresses and both save a folder with the same
-  name into the same local folder at the same moment, they can end up sharing
-  one name.
-- A cancelled or failed transfer leaves no half-written file. Files that had
-  already finished stay where they are.
-- Zip archives are stored without compression and use Zip64 when they pass
-  4 GiB.
-- File and folder names from the other device are cleaned before use, so a
-  path like `../../x` cannot leave the folder you chose.
-
-## Who can see my device
-
-Anyone who reaches the server from the same public address. At home that is
-your household. On a mobile carrier, a VPN, or shared Wi-Fi it can include
-strangers, since many people leave through one address. They see your device
-name and can offer you files. Nothing is received until you accept, so decline
-what you did not expect.
-
-The page shows the network it was placed in under the device name. The server
-also refuses WebSocket connections that come from pages on other sites.
-
-Both devices must be able to reach each other directly. There is no relay, so
-a guest Wi-Fi that isolates clients from each other makes transfers fail with
-a "Could not connect" message.
-
-## Configuration
-
-Everything is optional.
-
-| Variable | Default | Meaning |
-| --- | --- | --- |
-| `PORT` | `8080` | Port to listen on. |
-| `LISTEN_NETWORK` | `tcp` | Listener address family. Use `tcp4` for IPv4 only or `tcp6` for IPv6 only. |
-| `TRUSTED_PROXIES` | none | Comma-separated addresses or CIDR ranges of reverse proxies authorized to supply client addresses. |
-| `CLIENT_IP_HEADER` | `X-Forwarded-For` | Header a trusted proxy puts the client address in. `X-Forwarded-For` uses its rightmost value. Any other name, such as `Fly-Client-IP`, is read as one address. |
-| `ALLOWED_ORIGINS` | none | Comma-separated public WebSocket origins, such as `https://send.example.com`, for proxies that rewrite the request Host. Origins matching the request Host are allowed by default. |
-| `ICE_SERVERS` | `stun:stun.l.google.com:19302` | Comma-separated STUN URLs handed to browsers. Empty means none, which is fine when all devices share one LAN. |
-
-Rooms depend on the client address, and a forwarded header is something any
-client can send. So the server reads it only when the connection itself comes
-from a trusted proxy. A wrong setting has one of two effects. If the server
-cannot see real addresses, everybody lands in one room. If it believes a
-header it should not, a visitor can claim someone else's address and join
-their room.
-
-## Tests
-
-```bash
-make test      # go vet, Go tests with the race detector, web unit tests
-make lint      # eslint
-```
-
-The Go tests cover the room logic and the HTTP layer with real WebSocket
-clients: discovery, the handshake relay, isolation between networks, client
-address resolution behind proxies, the origin check and the limits. The web
-tests cover path cleaning and transfer protocol behavior. CI in `.github/workflows/ci.yml` runs all of it
-plus the web build on every pull request and on `main`.
-
-## Hosting
-
-Serve it over HTTPS. Folder saving and streamed downloads need it.
-
-Run exactly one instance. The rooms live in that instance's memory, so with
-two instances, two devices at the same address can land on different ones and
-never see each other.
-
-After deploying, open the page and read the Network line under your device
-name. It should show your public IPv4 address or IPv6 network prefix. If it
-says `local` or shows an unexpected network, check the proxy settings.
-
-On a hosted site, two devices on the same Wi-Fi can land in different rooms
-if one reaches the server over IPv4 and the other over IPv6. They will not
-see each other. Connect over the same address family on both devices. For
-example, use an IPv4-only hostname if your host provides one, or temporarily
-turn off IPv6 on the device using it and reload the page on both devices.
-The Network line should match on both devices.
-
-- **Fly.io.** The lightest option I found that works. One `shared-cpu-1x`
-  machine with 256 MB costs $2.19 a month if it never stops, per Fly's pricing
-  page in December 2026, and `fly.toml` lets it stop when nobody is connected.
-  Run `fly launch --copy-config --no-deploy`, then `fly deploy --ha=false`.
-  The `--ha=false` matters, since Fly starts two machines by default.
-  The blueprint uses an IPv4-only listener so requests to the service pass
-  through Fly Proxy. [Fly Proxy and private networking](https://community.fly.io/t/security-guidance-verifying-fly-proxy-socket-peers-and-forwarded-headers/28891)
-- **Render.** Create a Blueprint from `render.yaml`. The free plan works and
-  runs a single instance. It sleeps after 15 minutes without traffic and takes
-  about a minute to wake. Render's reference docs do not name the header that
-  carries the visitor's address. Their own articles say Cloudflare sets
-  `CF-Connecting-IP` on public services, so the blueprint uses that. Check the
-  Network line after the first deploy.
-- **Your own server.** Run the Docker image, or the binary, behind Caddy or
-  nginx. Set `TRUSTED_PROXIES` to the addresses the Go server sees for the
-  proxy, such as `127.0.0.1,::1` for a proxy connecting over loopback.
-  Configure the proxy to set the client IP header to the verified client
-  address or append that address as the rightmost value. Preserve the
-  browser’s Host header, or set `ALLOWED_ORIGINS` to the public origins.
-  For nginx on the same host:
-
-  ```nginx
-  location / {
-      proxy_pass http://127.0.0.1:8080;
-      proxy_http_version 1.1;
-      proxy_set_header Upgrade $http_upgrade;
-      proxy_set_header Connection "upgrade";
-      proxy_set_header Host $http_host;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-  }
-  ```
-- **Vercel.** Not a fit, so there is no Vercel config here. Vercel Functions
-  do serve WebSockets now, but its docs say that clients in the same room can
-  connect to different function instances, that room membership belongs in an
-  external data store, and that a connection closes when the function reaches
-  its maximum duration, which is 300 seconds on the Hobby plan. This server
-  keeps rooms in memory on purpose and has no database. The WebSocket docs
-  also show no Go or container example. Making it work would mean adding
-  Redis, which is more moving parts than one small machine on Fly.
-
-To build and run the image yourself:
+Open http://localhost:8080. To use Docker instead of Make, Go, Node and pnpm, run this in the cloned folder:
 
 ```bash
 docker build -t file-send-local .
 docker run --rm -p 8080:8080 file-send-local
 ```
 
-Nothing in this repository deploys anything. The two config files are for
-when you decide to.
+**Open it on a second device.** Find the IPv4 address of the computer running the server (in the Wi-Fi settings, or
+`hostname -I` on Linux). On a phone or laptop on the same Wi-Fi, open `http://<that address>:8080`. If the page does
+not load, allow the port in the computer's firewall.
 
-## Frontend choice
+## Use it
 
-Snip uses Next.js with shadcn/ui. This app does not. It is Vite with plain
-TypeScript and one hand-written stylesheet, with `client-zip` as the only
-runtime dependency.
+1. Open the page on both devices. Each one appears in the other's list. You can change the name under **This device**.
+2. To send, click **Send files** or **Send folder** next to the other device, or drop files and folders onto it.
+3. To receive, check the sender, name, file count and size. Then choose **Save to folder…** (where the browser has
+   it), **Download** for one file, or **Download as zip**. **Decline** refuses it.
+4. Keep both pages open until the transfer says **Sent** and **Saved**.
 
-The app is one screen with no routing, forms or data tables, and the work is
-in the WebRTC and file code, which a UI framework does not help with. The
-whole bundle is 24 kB of JavaScript, 9.5 kB gzipped. Everything around it
-follows Snip: the code lives in `web/`, pnpm installs it, `pnpm lint` and
-`pnpm build` check it, and `make web` copies the build into
-`internal/webui/dist` where the Go binary embeds it.
+## Host it yourself
 
-## Not built yet
+Two devices still have to be on the same network as each other. Your host must provide:
 
-- Talking to the official LocalSend apps or their protocol.
-- A relay for devices on different networks, or any server-side storage.
-- Accounts or login.
-- Native or desktop apps.
-- Sending text or the clipboard.
-- Translations.
-- Resuming a transfer that was interrupted.
+- **HTTPS.** Browsers allow saving into a folder and streaming large downloads to disk only on HTTPS or localhost.
+- **WebSockets.** Devices find each other over one at `/api/ws`.
+- **Exactly one running instance.** The device list lives in that process's memory, so devices on two instances cannot
+  see each other.
+- **The visitor's real address.** Devices are grouped by it. If the server sees only your proxy's address, all
+  visitors can land in one group and see each other.
 
-## Repo layout
+### On Render
+
+The included `render.yaml` already has the health check and address settings Render needs, so leave those as they are.
+
+1. Fork this repository.
+2. In your fork, set `region` in `render.yaml` to the one nearest you. It cannot be changed after the service is
+   created. Check `name` and `plan` too.
+3. On Render, choose **New > Blueprint** and pick your fork. Open the service's address when the deploy is done.
+
+### On any server with Docker
+
+1. Build the image as above, then run it so that only the proxy can reach it:
+
+   ```bash
+   docker run -d --restart unless-stopped -p 127.0.0.1:8080:8080 \
+     -e TRUSTED_PROXIES=172.17.0.1 file-send-local
+   ```
+
+   `TRUSTED_PROXIES` is the proxy's address as the container sees it. For a proxy on the same Linux machine that is
+   Docker's gateway, usually `172.17.0.1`. `docker network inspect bridge` shows yours.
+2. Put an HTTPS reverse proxy in front. It must forward WebSocket upgrades, keep the original `Host` header, and add
+   the visitor's address as the last value of `X-Forwarded-For`.
+3. If your proxy sends the address in another header, set `CLIENT_IP_HEADER`. If it rewrites `Host`, set
+   `ALLOWED_ORIGINS` to your site's address.
+
+### Check that it worked
+
+`/api/healthz` should answer `{"status":"ok"}`. Then open the page and read the **Network** line under the device
+name:
+
+- It should show your public IPv4 address, or the start of your IPv6 address ending in `/64`. Two devices on one Wi-Fi
+  should show the same value.
+- A phone on mobile data should show a different value. `local`, or the same value for everybody, means the proxy
+  settings are wrong (`local` is normal only when you connect from the server's own network).
+
+## Good to know
+
+- **Who can see your device.** Anyone who reaches the server from the same public address sees your device name and
+  can offer you files. On a VPN, a mobile carrier or shared Wi-Fi that can include strangers.
+- **No relay.** If the network blocks devices from reaching each other, as many guest Wi-Fis do, the transfer fails.
+- **Plain HTTP has limits.** On `http://<address>:8080` a device can receive at most 200 MB per transfer and cannot
+  save into a folder. **Send folder** skips empty folders. The page on `localhost` has none of these limits.
+- **IPv4 and IPv6.** On a hosted site, two devices on one Wi-Fi miss each other when one connects over IPv4 and the
+  other over IPv6. Compare their Network lines, and use the same version on both.
+
+| Browser | Send a folder | Save into a folder (HTTPS or localhost) |
+| --- | --- | --- |
+| Chrome, Edge on desktop | yes | yes |
+| Chrome on Android | version 132 or newer | version 132 or newer |
+| Firefox, Safari on desktop | yes, without empty folders | no, zip only |
+| Firefox on Android | version 142 or newer, without empty folders | no, zip only |
+| Safari on iPhone and iPad | version 18.4 or newer, without empty folders | no, zip only |
+
+Transfers have been tested in Chrome on macOS. The rest of the table follows MDN's compatibility data.
+
+## Settings (optional environment variables)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PORT` | `8080` | Port to listen on. |
+| `LISTEN_NETWORK` | `tcp` | `tcp4` for IPv4 only, `tcp6` for IPv6 only. |
+| `TRUSTED_PROXIES` | none | Comma-separated addresses or CIDR ranges of proxies whose address header is believed. List only your own proxies, or visitors can fake an address. |
+| `CLIENT_IP_HEADER` | `X-Forwarded-For` | Header with the visitor's address. `X-Forwarded-For` uses its last value. Any other header must hold exactly one address. |
+| `ALLOWED_ORIGINS` | none | Comma-separated extra origins that may open the WebSocket, such as `https://send.example.com`. |
+| `ICE_SERVERS` | `stun:stun.l.google.com:19302` | Comma-separated STUN servers that browsers ask for their own address. Set it to empty to use none. |
+
+## How it works
 
 ```
-cmd/server/          entrypoint
-internal/config/     environment variables
-internal/hub/        rooms, discovery and the handshake relay
-internal/httpapi/    router, WebSocket endpoint, client address, static files
-internal/webui/      go:embed of the built frontend
-web/src/             signaling, transfer protocol, saving, UI
-web/public/sw.js     service worker that streams downloads to disk
-.github/workflows/   CI
+  device A (browser)                              device B (browser)
+        │        WebSocket                WebSocket      │
+        └──────────────►  Go server  ◄───────────────────┘
+        ◄═══════════ WebRTC data channel, device to device ═══════════►
 ```
 
-## Credit
+To build something similar, follow one transfer through the code:
 
-The approach follows the LocalSend web app and its signaling server: rooms by
-network address, a WebSocket for the handshake, a WebRTC data channel for the
-data. This is a separate implementation that shares no code with LocalSend,
-does not speak its protocol and is not affiliated with it.
+1. **Join a room.** The page opens a WebSocket (`web/src/signaling.ts`, `internal/httpapi/ws.go`). The server finds
+   the visitor's address (`internal/httpapi/clientip.go`) and turns it into a room: one per public IPv4 address or
+   IPv6 /64, and `local` for private addresses (`internal/hub`).
+2. **See devices.** The hub sends the newcomer the list of devices and tells the others when one joins, leaves or is
+   renamed (`internal/hub/hub.go`).
+3. **Connect.** When you pick files (`web/src/source.ts`), the sender creates a WebRTC offer. The server passes the
+   offer, answer and network candidates between the two devices, only within a room (`web/src/transfer.ts`).
+4. **Offer and accept.** Over the new direct channel, the sender describes the files. No content is sent until the
+   receiver accepts (`web/src/transfer.ts`).
+5. **Send in chunks.** Files go in chunks of up to 64 KiB. The receiver confirms what it has saved, and the sender
+   stays at most 16 MiB ahead. A slow disk therefore slows the sender instead of filling memory
+   (`web/src/transfer.ts`).
+6. **Save to disk.** Chunks are written into the chosen folder, or streamed as a download through a service worker,
+   zipped on the way if needed (`web/src/sink.ts`, `web/public/sw.js`). Incoming paths are cleaned first, so they
+   cannot leave that folder (`web/src/paths.ts`).
+
+The server only needs to know who is connected right now, so there is no database. File bytes never reach it, so there
+is no file storage. The web page is embedded in the Go binary (`internal/webui`), which leaves one file to run.
+
+## Work on the code
+
+After `make build`, run `make dev-api` and `make dev-web` in two terminals, then open http://localhost:5173. Before
+you send a change, run `make test` (Go and web tests) and `make lint`. The entry points are `cmd/server/main.go` and
+`web/src/main.ts`.
+
+## Credit and license
+
+The approach follows the LocalSend web app and its signaling server. This is a separate implementation that shares no
+code with LocalSend, does not speak its protocol and is not affiliated with it.
+
+This project is released under the [MIT License](LICENSE).
