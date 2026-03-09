@@ -119,3 +119,9 @@ export function formatSize(bytes: number): string {
   }
   return `${unit === 0 || value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
+
+/** What a selection holds, e.g. "3 files · 1.4 GB". */
+export function formatContents(files: number, size: number): string {
+  if (files === 0) return "Empty folders only";
+  return `${files.toLocaleString("en")} ${files === 1 ? "file" : "files"} · ${formatSize(size)}`;
+}

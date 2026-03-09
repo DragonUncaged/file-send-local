@@ -28,15 +28,38 @@ export function fromInput(list: FileList): Selection {
  * from the event before anything is awaited: the browser empties the
  * DataTransfer as soon as the handler returns.
  */
-export async function fromDrop(data: DataTransfer): Promise<Selection> {
+export async function fromDrop(data: DataTransfer, found: (files: number) => void, signal: AbortSignal): Promise<Selection> {
   const entries = [...data.items].map((item) => item.webkitGetAsEntry?.() ?? null);
   const loose = [...data.files];
 
   const files: Selection["files"] = [];
   const dirs: string[] = [];
+
+  async function walk(entry: FileSystemEntry): Promise<void> {
+    signal.throwIfAborted();
+    const path = entry.fullPath.replace(/^\//, "");
+    if (entry.isFile) {
+      const file = await readable(path, new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject)));
+      files.push({ path, file });
+      found(files.length);
+      return;
+    }
+
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    let empty = true;
+    for (;;) {
+      // One call returns a batch, not the whole folder; an empty batch ends it.
+      const batch = await readable(path, new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject)));
+      if (batch.length === 0) break;
+      empty = false;
+      for (const child of batch) await walk(child);
+    }
+    if (empty) dirs.push(path);
+  }
+
   if (entries.some((e) => e !== null)) {
     for (const entry of entries) {
-      if (entry) await walk(entry, files, dirs);
+      if (entry) await walk(entry);
     }
   } else {
     // No entry support: plain files only, folders cannot be read.
@@ -45,37 +68,28 @@ export async function fromDrop(data: DataTransfer): Promise<Selection> {
   return describe(files, dirs);
 }
 
-async function walk(entry: FileSystemEntry, files: Selection["files"], dirs: string[]): Promise<void> {
-  const path = entry.fullPath.replace(/^\//, "");
-  if (entry.isFile) {
-    const file = await new Promise<File>((resolve, reject) => (entry as FileSystemFileEntry).file(resolve, reject));
-    files.push({ path, file });
-    return;
+/** The browser's own message for a failed read makes no sense to a person. */
+async function readable<T>(path: string, reading: Promise<T>): Promise<T> {
+  try {
+    return await reading;
+  } catch {
+    throw new Error(`Could not read "${path}". It may have been moved, or this browser may not be allowed to open it.`);
   }
-
-  const reader = (entry as FileSystemDirectoryEntry).createReader();
-  let empty = true;
-  for (;;) {
-    // One call returns a batch, not the whole folder; an empty batch ends it.
-    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
-    if (batch.length === 0) break;
-    empty = false;
-    for (const child of batch) await walk(child, files, dirs);
-  }
-  if (empty) dirs.push(path);
 }
 
-export async function fromDirectory(root: FileSystemDirectoryHandle): Promise<Selection> {
+export async function fromDirectory(root: FileSystemDirectoryHandle, found: (files: number) => void, signal: AbortSignal): Promise<Selection> {
   const files: Selection["files"] = [];
   const dirs: string[] = [];
 
   async function visit(directory: FileSystemDirectoryHandle, path: string): Promise<void> {
     let empty = true;
     for await (const child of directory.values()) {
+      signal.throwIfAborted();
       empty = false;
       const relative = `${path}/${child.name}`;
       if (child.kind === "file") {
         files.push({ path: relative, file: await (child as FileSystemFileHandle).getFile() });
+        found(files.length);
       } else {
         await visit(child as FileSystemDirectoryHandle, relative);
       }

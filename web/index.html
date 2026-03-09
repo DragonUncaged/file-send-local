@@ -9,24 +9,62 @@
     <title>file-send-local</title>
   </head>
   <body>
+    <svg hidden>
+      <symbol id="icon-desktop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19.5h20" /></symbol>
+      <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M11 18.5h2" /></symbol>
+      <symbol id="icon-tablet" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5" /><path d="M10.5 18h3" /></symbol>
+      <symbol id="icon-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></symbol>
+      <symbol id="icon-receive" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6" /></symbol>
+      <symbol id="icon-done" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
+      <symbol id="icon-stopped" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17" /></symbol>
+      <symbol id="icon-failed" viewBox="0 0 24 24"><path d="M12 5.5v8m0 4.5v.01" /></symbol>
+    </svg>
+
+    <ul id="offers" class="cards" aria-label="Waiting for your answer"></ul>
+
     <header>
-      <h1><img src="/icon.svg" alt="" width="28" height="28" /> file-send-local</h1>
-      <label class="me">
-        <span>This device</span>
-        <input id="name" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="network" />
-      </label>
-      <p id="network" class="muted"></p>
+      <h1><img src="/icon.svg" alt="" width="36" height="36" draggable="false" /> file-send-local</h1>
+      <p>Send files and whole folders straight to another device on your network.</p>
     </header>
 
     <main>
+      <div class="me">
+        <label for="name">This device</label>
+        <input id="name" maxlength="40" autocomplete="off" spellcheck="false" aria-describedby="network" />
+        <p id="network" class="muted"></p>
+      </div>
+
       <section aria-labelledby="devices-title">
-        <h2 id="devices-title">Devices on your network</h2>
-        <p id="status" class="muted" role="status"></p>
+        <h2 id="devices-title" tabindex="-1">Devices on your network</h2>
+        <p id="status" class="muted"></p>
+        <p id="problem" class="problem" role="alert" hidden></p>
+
+        <div id="held" class="card held" hidden>
+          <div class="about">
+            <strong id="held-name"></strong>
+            <p id="held-contents" class="muted"></p>
+            <p id="held-hint"></p>
+          </div>
+          <button id="held-clear" type="button"></button>
+        </div>
+
         <ul id="devices" class="cards"></ul>
+
+        <div id="empty" class="empty" hidden>
+          <span class="badge"><svg aria-hidden="true"><use href="#icon-desktop" /></svg></span>
+          <span class="badge"><svg aria-hidden="true"><use href="#icon-phone" /></svg></span>
+          <h3>No other devices yet</h3>
+          <p>Open this address on a second device on the same network:</p>
+          <p id="address" class="address"></p>
+          <p id="address-hint" class="muted" hidden>
+            This page is open on “localhost”, which only this computer can reach. You can find its IP address in the Wi-Fi settings.
+          </p>
+          <p class="muted">Already open there? The Network line must match on both. On a hosted site, use IPv4 on both or IPv6 on both.</p>
+        </div>
       </section>
 
       <section aria-labelledby="transfers-title" id="transfers-section" hidden>
-        <h2 id="transfers-title">Transfers</h2>
+        <h2 id="transfers-title" tabindex="-1">Transfers</h2>
         <ul id="transfers" class="cards"></ul>
       </section>
     </main>
@@ -34,6 +72,9 @@
     <footer class="muted">
       Files and folders go directly from one device to the other. Nothing is uploaded to or stored on a server.
     </footer>
+
+    <div id="drop-frame" hidden><p id="drop-hint"></p></div>
+    <div id="announcer" class="unseen" role="status"></div>
 
     <input id="pick-files" type="file" multiple hidden />
     <input id="pick-folder" type="file" webkitdirectory hidden />

@@ -8,6 +8,8 @@ page on two devices, pick something on one and accept it on the other.
 - Files go directly from browser to browser. The server never sees or stores them.
 - Nothing is received until you accept it.
 
+![The page on Anna's laptop, listing Ben's phone and the Living room PC, each with a Send files and a Send folder button](docs/screenshots/devices.png)
+
 ## Install and run
 
 You need Git, Make, Go 1.26, Node 22 (22.13 or newer) and pnpm 11 (`npm install -g pnpm@11`). The Makefile uses Unix
@@ -34,10 +36,21 @@ not load, allow the port in the computer's firewall.
 ## Use it
 
 1. Open the page on both devices. Each one appears in the other's list. You can change the name under **This device**.
-2. To send, click **Send files** or **Send folder** next to the other device, or drop files and folders onto it.
+
+2. To send, click **Send files** or **Send folder** next to the other device, or drop files and folders anywhere on the
+   page. If the page lists several devices, drop onto the one you want, or drop anywhere and then click **Send here**
+   next to it.
+
+   ![A folder is being dragged over Ben's phone in the list. Its row is highlighted and a label says "Drop to send to Ben's phone"](docs/screenshots/drop-folder.png)
+
 3. To receive, check the sender, name, file count and size. Then choose **Save to folder…** (where the browser has
    it), **Download** for one file, or **Download as zip**. **Decline** refuses it.
+
+   <img src="docs/screenshots/incoming-offer.png" width="390" alt="Ben's phone shows that Anna's laptop wants to send the folder Holiday photos, with buttons to save it to a folder, download it as a zip or decline">
+
 4. Keep both pages open until the transfer says **Sent** and **Saved**.
+
+   ![Under Transfers, Anna's laptop shows a check mark and says that Holiday photos was sent to Ben's phone](docs/screenshots/transfer-finished.png)
 
 ## Host it yourself
 

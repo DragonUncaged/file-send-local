@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { formatSize, numbered, ReceivePaths, safePath } from "./paths";
+import { formatContents, formatSize, numbered, ReceivePaths, safePath } from "./paths";
 
 describe("safePath", () => {
   test.each([
@@ -63,4 +63,10 @@ test("formatSize", () => {
   expect(formatSize(1536)).toBe("1.5 KB");
   expect(formatSize(150 * 1024 * 1024)).toBe("150 MB");
   expect(formatSize(1.4 * 1024 ** 3)).toBe("1.4 GB");
+});
+
+test("formatContents", () => {
+  expect(formatContents(1, 1536)).toBe("1 file · 1.5 KB");
+  expect(formatContents(12000, 0)).toBe("12,000 files · 0 B");
+  expect(formatContents(0, 0)).toBe("Empty folders only");
 });
