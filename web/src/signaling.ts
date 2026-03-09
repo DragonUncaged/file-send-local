@@ -20,11 +20,36 @@ export type SignalingEvents = {
   onOffline(): void;
 };
 
+/**
+ * The server disconnects a device that sends more than a burst of 120
+ * messages and 30 a second after that (internal/httpapi/ws.go). Starting many
+ * transfers at once can reach that, so this page stays a little below it.
+ */
+const BURST = 100;
+const PER_SECOND = 25;
+
+export class Allowance {
+  private left = BURST;
+  private at = 0;
+
+  /** Uses up one message. Returns 0, or how many milliseconds to wait first. */
+  take(now: number): number {
+    this.left = Math.min(BURST, this.left + ((now - this.at) * PER_SECOND) / 1000);
+    this.at = now;
+    if (this.left < 1) return Math.ceil(((1 - this.left) * 1000) / PER_SECOND);
+    this.left--;
+    return 0;
+  }
+}
+
 export class Signaling {
   iceServers: string[] = [];
   private socket?: WebSocket;
   private peers = new Map<string, Peer>();
   private retryDelay = 1000;
+  private outgoing: object[] = [];
+  private allowance = new Allowance();
+  private flushTimer?: ReturnType<typeof setTimeout>;
   /** The page is hidden for good or parked in the back/forward cache. */
   private suspended = false;
 
@@ -57,8 +82,20 @@ export class Signaling {
   }
 
   private send(message: object): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(message));
+    if (this.socket?.readyState !== WebSocket.OPEN) return;
+    this.outgoing.push(message);
+    if (this.flushTimer === undefined) this.flush();
+  }
+
+  private flush(): void {
+    this.flushTimer = undefined;
+    while (this.outgoing.length > 0) {
+      const wait = this.allowance.take(performance.now());
+      if (wait > 0) {
+        this.flushTimer = setTimeout(() => this.flush(), wait);
+        return;
+      }
+      this.socket?.send(JSON.stringify(this.outgoing.shift()));
     }
   }
 
@@ -68,13 +105,17 @@ export class Signaling {
     const query = new URLSearchParams({ name: this.name, kind: this.kind });
     const socket = new WebSocket(`${scheme}://${location.host}/api/ws?${query}`);
     this.socket = socket;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.outgoing = [];
+    this.allowance = new Allowance();
 
     socket.onmessage = (event) => this.handle(JSON.parse(event.data) as ServerMessage);
     socket.onclose = () => {
       if (this.socket !== socket) return; // a newer connection already took over
       this.peers.clear();
+      this.events.onOffline(); // first: it was not the others who left
       this.events.onPeers([]);
-      this.events.onOffline();
       // Back off so a server that is down is not hammered by every open tab.
       setTimeout(() => this.connect(), this.retryDelay);
       this.retryDelay = Math.min(this.retryDelay * 2, 15000);

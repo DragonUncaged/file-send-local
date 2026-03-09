@@ -8,6 +8,7 @@
 //   sender                          receiver
 //   offer {name, files, dirs, size}  -->
 //                              <--  accept | decline
+//   start                      -->  (its turn has come, see queue.ts)
 //   dir {path}                 -->  (empty folders)
 //   file {path, size}          -->
 //   <binary chunks>            -->
@@ -18,8 +19,13 @@
 //                              <--  done          (everything is saved)
 //
 // Either side may send cancel or error {message} at any time.
+//
+// Both sides say in the handshake that they take turns. A page that was
+// opened before there were turns does not. It gets no start message and
+// sends, or expects, content right after the accept.
 
 import { ReceivePaths, wellFormed } from "./paths";
+import { MAX_OFFERS, Queue, type Item } from "./queue";
 import type { Peer, Signaling } from "./signaling";
 import type { Selection } from "./source";
 
@@ -42,13 +48,19 @@ const FRAME_WINDOW = 256;
 const ACK_FRAMES = 32;
 const MAX_CONTROL_LENGTH = MAX_CHUNK;
 const CONNECT_TIMEOUT = 30_000;
-/** Open transfers one page keeps; more offers than this are ignored. */
-const MAX_ACTIVE = 20;
-const MAX_PENDING_PER_PEER = 2;
+const CLOSE_TIMEOUT = 10_000;
+/**
+ * Unanswered offers this page holds, from one device and from all of them.
+ * A page that follows the queue stays below the first; it leaves some room
+ * for an offer that arrives just before the end of an earlier one.
+ */
+const MAX_PENDING_PER_PEER = MAX_OFFERS + 4;
+const MAX_PENDING = 50;
 
 type Control =
   | { t: "offer"; name: string; files: number; dirs: number; size: number; single: boolean }
-  | { t: "accept" | "decline" | "end" | "done" | "cancel" }
+  | { t: "accept" | "decline" | "start" | "end" | "done" }
+  | { t: "cancel"; removed?: boolean }
   | { t: "dir"; path: string }
   | { t: "file"; path: string; size: number }
   | { t: "ack"; bytes: number; frames: number }
@@ -56,25 +68,39 @@ type Control =
 
 type Message = Control | ArrayBuffer;
 
-type SignalData = { sid: string; sdp?: RTCSessionDescriptionInit; ice?: RTCIceCandidateInit };
+type SignalData = {
+  sid: string;
+  sdp?: RTCSessionDescriptionInit;
+  ice?: RTCIceCandidateInit;
+  /** Comes with the description: this page takes turns. */
+  turns?: boolean;
+  /** Comes with an offer: its place among all that its page sends. */
+  place?: number;
+  /** This page has too many unanswered offers already. */
+  full?: boolean;
+};
 
 /** One incoming file or empty folder, in the order the sender walks them. */
 export type Entry = { path: string; size: number; dir: boolean; data: AsyncIterable<Uint8Array> };
 
 export type Status =
+  | "queued" // sender: not offered yet
   | "connecting"
   | "waiting" // sender: the receiver has not answered yet
   | "offered" // receiver: waiting for this device's answer
+  | "accepted" // waiting for its turn
   | "transferring"
   | "done"
   | "declined"
   | "cancelled"
-  | "failed";
+  | "failed"
+  | "removed"; // gone from both devices, nothing left to say about it
 
-const FINAL: Status[] = ["done", "declined", "cancelled", "failed"];
+const FINAL: Status[] = ["done", "declined", "cancelled", "failed", "removed"];
 
 /** Creates outgoing transfers and turns incoming handshakes into transfers. */
 export class Transfers {
+  readonly queue = new Queue<Transfer>();
   private active = new Map<string, Transfer>();
 
   constructor(
@@ -82,8 +108,17 @@ export class Transfers {
     private onTransfer: (transfer: Transfer) => void,
   ) {}
 
-  send(peer: Peer, selection: Selection): void {
-    void this.open("send", peer, randomId()).runSend(selection);
+  /** Takes a place in the line to a device; fill it once the selection is read. */
+  reserve(peer: Peer): Place {
+    const place = this.queue.reserve(peer);
+    return {
+      fill: (selection) => {
+        const transfer = this.open("send", peer, randomId(), selection);
+        place.fill(transfer);
+        this.onTransfer(transfer);
+      },
+      release: place.release,
+    };
   }
 
   /** Handshake data from another device, relayed by the server. */
@@ -93,42 +128,55 @@ export class Transfers {
 
     let transfer = this.active.get(`${from.id}:${signal.sid}`);
     if (!transfer) {
-      // Only an offer starts a transfer, and only so many may be open.
-      if (signal.sdp?.type !== "offer" || this.active.size >= MAX_ACTIVE) return;
-      let pending = 0;
-      for (const current of this.active.values()) {
-        if (current.direction === "receive" && current.peer.id === from.id &&
-            (current.status === "connecting" || current.status === "offered") &&
-            ++pending >= MAX_PENDING_PER_PEER) return;
+      // Only an offer starts a transfer, and only so many may wait for an answer.
+      if (signal.sdp?.type !== "offer") return;
+      const pending = [...this.active.values()].filter(
+        (t) => t.direction === "receive" && (t.status === "connecting" || t.status === "offered"),
+      );
+      if (pending.length >= MAX_PENDING || pending.filter((t) => t.peer.id === from.id).length >= MAX_PENDING_PER_PEER) {
+        this.signaling.signal(from.id, { sid: signal.sid, full: true } satisfies SignalData);
+        return;
       }
       transfer = this.open("receive", from, signal.sid);
+      this.queue.receive(transfer, Number.isFinite(signal.place) ? signal.place : undefined);
+      this.onTransfer(transfer);
       void transfer.runReceive();
     }
     void transfer.handleSignal(signal);
   }
 
-  private open(direction: Transfer["direction"], peer: Peer, sid: string): Transfer {
+  private open(direction: Transfer["direction"], peer: Peer, sid: string, selection?: Selection): Transfer {
     const key = `${peer.id}:${sid}`;
-    const transfer = new Transfer(direction, peer, sid, this.signaling, () => this.active.delete(key));
+    const transfer = new Transfer(direction, peer, sid, this.signaling, () => {
+      if (transfer.finished) this.active.delete(key);
+      this.queue.changed(transfer);
+    }, selection);
     this.active.set(key, transfer);
-    this.onTransfer(transfer);
     return transfer;
   }
 }
 
-export class Transfer {
-  status: Status = "connecting";
+export type Place = { fill(selection: Selection): void; release(): void };
+
+export class Transfer implements Item {
+  status: Status;
   name = "";
   files = 0;
   size = 0;
   single = false;
-  /** Bytes the receiving side has saved so far. */
+  /** Bytes and files the receiving side has saved so far. */
   bytes = 0;
+  filesDone = 0;
+  /** How long the content took, in milliseconds, without any waiting before it. */
+  duration = 0;
   error = "";
+  takesTurns: boolean | undefined;
+  connected = false;
+  lost = false;
   /** Called whenever anything above changes. */
   onChange: () => void = () => {};
 
-  private pc: RTCPeerConnection;
+  private pc?: RTCPeerConnection;
   private channel?: RTCDataChannel;
   private pendingIce: RTCIceCandidateInit[] = [];
   private inbox = new Inbox();
@@ -138,6 +186,9 @@ export class Transfer {
   private acked = 0;
   private ackedFrames = 0;
   private consumedFrames = 0;
+  /** Sender: which frame ends each file that is not saved yet. */
+  private fileEnds: number[] = [];
+  private startedAt = 0;
   private receivedFrames = 0;
   private receivedBytes = 0;
   private announcedBytes = 0;
@@ -146,12 +197,14 @@ export class Transfer {
   private dirs = 0;
   private remaining: number | undefined;
   private entriesCompleted = false;
-  private expecting?: "offer" | "answer" | "entries" | "saved";
-  private connectTimer: ReturnType<typeof setTimeout>;
+  private expecting?: "offer" | "answer" | "start" | "entries" | "saved";
+  private connectTimer?: ReturnType<typeof setTimeout>;
   /** Re-checks flow control; set while the sender is waiting for room. */
   private wake?: () => void;
   private markOpen: () => void = () => {};
   private opened = new Promise<void>((resolve) => (this.markOpen = resolve));
+  private markStarted: () => void = () => {};
+  private started = new Promise<void>((resolve) => (this.markStarted = resolve));
   private lifetime = new AbortController();
   /** Rejects when the transfer ends early, so nothing waits forever. */
   private aborted = new Promise<never>((_, reject) => {
@@ -164,21 +217,40 @@ export class Transfer {
     readonly peer: Peer,
     private sid: string,
     private signaling: Signaling,
-    private onClosed: () => void,
+    /** Keeps the queue up to date; hears of a change before onChange does. */
+    private onStep: () => void,
+    private selection?: Selection,
   ) {
-    if (direction === "receive") this.expecting = "offer";
     this.aborted.catch(() => {}); // observed through races only
-    this.pc = new RTCPeerConnection({ iceServers: signaling.iceServers.map((urls) => ({ urls })) });
-    this.pc.onicecandidate = (event) => {
+    if (selection) {
+      this.status = "queued";
+      this.name = selection.name;
+      this.files = selection.files.length;
+      this.dirs = selection.dirs.length;
+      this.size = selection.size;
+      this.single = selection.single;
+    } else {
+      this.status = "connecting";
+      this.expecting = "offer";
+      this.connect();
+    }
+  }
+
+  private connect(): RTCPeerConnection {
+    const { peer, signaling } = this;
+    const pc = new RTCPeerConnection({ iceServers: signaling.iceServers.map((urls) => ({ urls })) });
+    this.pc = pc;
+    pc.onicecandidate = (event) => {
       if (event.candidate) this.signal({ ice: event.candidate.toJSON() });
     };
-    this.pc.ondatachannel = (event) => this.attach(event.channel);
-    this.pc.onconnectionstatechange = () => {
-      if (this.pc.connectionState === "failed") this.fail(new Error(`The connection to ${peer.name} was lost.`));
+    pc.ondatachannel = (event) => this.attach(event.channel);
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed") this.lose(`The connection to ${peer.name} was lost.`);
     };
     this.connectTimer = setTimeout(() => {
-      this.fail(new Error(`Could not start a transfer with ${peer.name}. Check that both devices are on the same network.`));
+      this.lose(`Could not start a transfer with ${peer.name}. Check that both devices are on the same network.`);
     }, CONNECT_TIMEOUT);
+    return pc;
   }
 
   get finished(): boolean {
@@ -187,16 +259,24 @@ export class Transfer {
 
   // --- sending ---------------------------------------------------------
 
-  async runSend(selection: Selection): Promise<void> {
-    this.name = selection.name;
-    this.files = selection.files.length;
-    this.dirs = selection.dirs.length;
-    this.size = selection.size;
-    this.single = selection.single;
+  offer(place: number): void {
+    if (this.status !== "queued") return;
+    this.set("connecting");
+    void this.runSend(this.selection!, place);
+  }
+
+  start(): void {
+    if (this.status !== "accepted") return;
+    this.begin();
+    this.markStarted();
+  }
+
+  private async runSend(selection: Selection, place: number): Promise<void> {
     try {
-      this.attach(this.pc.createDataChannel("transfer"));
-      await this.pc.setLocalDescription(await this.pc.createOffer());
-      this.signal({ sdp: this.pc.localDescription! });
+      const pc = this.connect();
+      this.attach(pc.createDataChannel("transfer"));
+      await pc.setLocalDescription(await pc.createOffer());
+      this.signal({ sdp: pc.localDescription!, turns: true, place });
       await Promise.race([this.opened, this.aborted]);
 
       this.expecting = "answer";
@@ -206,12 +286,15 @@ export class Transfer {
       if (answer.t === "decline") return this.end("declined");
       if (answer.t !== "accept") throw new Error("Unexpected reply to the offer.");
 
-      this.set("transferring");
+      this.set("accepted");
+      await Promise.race([this.started, this.aborted]);
+      if (this.takesTurns) this.say({ t: "start" });
       for (const path of selection.dirs) await this.sendFrame({ t: "dir", path });
       for (const { path, file } of selection.files) {
         await this.sendFrame({ t: "file", path, size: file.size });
         await this.sendContent(path, file);
         await this.sendFrame({ t: "end" });
+        this.fileEnds.push(this.sentFrames);
       }
       await this.sendFrame({ t: "done" });
 
@@ -296,16 +379,19 @@ export class Transfer {
   }
 
   /**
-   * Accepts the offer. save is handed the incoming entries one by one and
-   * resolves once all of them are stored; each entry's data must be read to
-   * its end before the next entry is requested.
+   * Accepts the offer. save is called when the transfer's turn has come. It
+   * is handed the incoming entries one by one and resolves once all of them
+   * are stored; each entry's data must be read to its end before the next
+   * entry is requested.
    */
   async accept(save: (entries: AsyncIterable<Entry>, signal: AbortSignal) => Promise<void>): Promise<void> {
     if (this.status !== "offered") return;
     try {
-      this.expecting = "entries";
-      this.set("transferring");
+      this.expecting = this.takesTurns ? "start" : "entries";
+      this.set("accepted");
       this.say({ t: "accept" });
+      if (!this.takesTurns) this.start();
+      await Promise.race([this.started, this.aborted]);
       await save(this.entries(), this.lifetime.signal);
       if (!this.entriesCompleted) throw new Error("The transfer was not fully saved.");
       this.acknowledge();
@@ -337,6 +423,8 @@ export class Transfer {
         const path = paths.allocate(message.path, false);
         this.consumed();
         yield { path, size: message.size, dir: false, data: this.content() };
+        this.filesDone++;
+        this.onChange();
       } else {
         throw new Error("The sender broke the transfer protocol.");
       }
@@ -377,23 +465,57 @@ export class Transfer {
 
   /** The user stopped the transfer. */
   cancel(): void {
-    if (this.finished) return;
     this.end("cancelled", "", { t: "cancel" });
+  }
+
+  /** The user took it out of the line; it goes away on the other device too. */
+  remove(): void {
+    this.end("removed", "", { t: "cancel", removed: true });
+  }
+
+  vanish(): void {
+    this.lost = true;
+    if (this.finished) this.status = "removed";
+    else this.remove();
+  }
+
+  lose(reason = `${this.peer.name} disconnected.`): void {
+    if (this.finished) return;
+    this.lost = true;
+    this.fail(new Error(reason));
+  }
+
+  explain(error: string): void {
+    this.error = error;
+    this.onChange();
+  }
+
+  /** The content starts now, on both sides. */
+  private begin(): void {
+    this.startedAt = performance.now();
+    this.set("transferring");
   }
 
   /** Handshake data for this transfer, relayed by the server. */
   async handleSignal(data: Partial<SignalData>): Promise<void> {
+    const { pc } = this;
+    if (!pc || this.finished) return;
     try {
+      if (data.full && this.status === "connecting") {
+        throw new Error(`${this.peer.name} has too many offers to answer already. Try again later.`);
+      }
       if (data.sdp) {
-        await this.pc.setRemoteDescription(data.sdp);
+        this.takesTurns = data.turns === true;
+        this.onStep();
+        await pc.setRemoteDescription(data.sdp);
         if (data.sdp.type === "offer") {
-          await this.pc.setLocalDescription(await this.pc.createAnswer());
-          this.signal({ sdp: this.pc.localDescription! });
+          await pc.setLocalDescription(await pc.createAnswer());
+          this.signal({ sdp: pc.localDescription!, turns: true });
         }
-        for (const ice of this.pendingIce.splice(0)) await this.pc.addIceCandidate(ice);
+        for (const ice of this.pendingIce.splice(0)) await pc.addIceCandidate(ice);
       } else if (data.ice) {
         // Candidates can overtake the description they belong to.
-        if (this.pc.remoteDescription) await this.pc.addIceCandidate(data.ice);
+        if (pc.remoteDescription) await pc.addIceCandidate(data.ice);
         else this.pendingIce.push(data.ice);
       }
     } catch (error) {
@@ -415,11 +537,12 @@ export class Transfer {
     channel.bufferedAmountLowThreshold = BUFFER_LOW;
     channel.onopen = () => {
       if (this.direction === "send") clearTimeout(this.connectTimer);
-      this.chunkSize = Math.min(MAX_CHUNK, this.pc.sctp?.maxMessageSize || SAFE_CHUNK);
+      this.connected = true;
+      this.chunkSize = Math.min(MAX_CHUNK, this.pc?.sctp?.maxMessageSize || SAFE_CHUNK);
       this.markOpen();
     };
     channel.onbufferedamountlow = () => this.wake?.();
-    channel.onclose = () => this.fail(new Error(`${this.peer.name} disconnected.`));
+    channel.onclose = () => this.lose();
     channel.onmessage = (event: MessageEvent<string | ArrayBuffer>) => this.receive(event.data);
   }
 
@@ -439,13 +562,22 @@ export class Transfer {
           }
           this.acked = this.bytes = message.bytes;
           this.ackedFrames = message.frames;
+          while (this.fileEnds.length > 0 && this.fileEnds[0]! <= message.frames) {
+            this.fileEnds.shift();
+            this.filesDone++;
+          }
           this.wake?.();
           this.onChange();
           return;
         case "cancel":
+          if (message.removed === true && this.status !== "transferring") return this.end("removed");
           return this.end("cancelled", `${this.peer.name} cancelled the transfer.`);
         case "error":
           return this.end("failed", String(message.message).slice(0, 300));
+      }
+      if (this.expecting === "start" && message.t === "start") {
+        this.expecting = "entries"; // content may follow before anything else runs
+        return this.start();
       }
       if (this.expecting === "entries") return this.receiveFrame(message);
       if (!(this.expecting === "offer" && message.t === "offer") &&
@@ -520,6 +652,7 @@ export class Transfer {
 
   private set(status: Status): void {
     this.status = status;
+    this.onStep();
     this.onChange();
   }
 
@@ -536,17 +669,26 @@ export class Transfer {
     } catch {
       return;
     } finally {
+      if (this.status === "transferring") this.duration = performance.now() - this.startedAt;
       this.status = status;
       this.error = error;
+      this.selection = undefined;
       clearTimeout(this.connectTimer);
       const reason = new Error(error || status);
       this.lifetime.abort(reason);
       this.inbox.fail(reason);
-      // Closing the channel still delivers what was just said; closing the
-      // connection at once would cut that off.
-      this.channel?.close();
-      setTimeout(() => this.pc.close(), 1000);
-      this.onClosed();
+      // Closing the channel still delivers what is on its way, which can be a
+      // megabyte of content before the notice; closing the connection at once
+      // would cut that off.
+      const disconnect = () => this.pc?.close();
+      if (this.channel && this.channel.readyState !== "closed") {
+        this.channel.onclose = disconnect;
+        this.channel.close();
+        setTimeout(disconnect, CLOSE_TIMEOUT);
+      } else {
+        disconnect();
+      }
+      this.onStep();
       this.onChange();
     }
   }

@@ -39,18 +39,24 @@ not load, allow the port in the computer's firewall.
 
 2. To send, click **Send files** or **Send folder** next to the other device, or drop files and folders anywhere on the
    page. If the page lists several devices, drop onto the one you want, or drop anywhere and then click **Send here**
-   next to it.
+   next to it. To give several devices the same thing, click **Send here** next to each of them.
 
    ![A folder is being dragged over Ben's phone in the list. Its row is highlighted and a label says "Drop to send to Ben's phone"](docs/screenshots/drop-folder.png)
 
+   You can add more at any time. What goes to one device is sent one after the other, and you can remove whatever still
+   waits. Different devices do not wait for each other.
+
 3. To receive, check the sender, name, file count and size. Then choose **Save to folder…** (where the browser has
-   it), **Download** for one file, or **Download as zip**. **Decline** refuses it.
+   it), **Download** for one file, or **Download as zip**. **Decline** refuses it. When one device offers you several
+   things, you can answer all of them at once or decline single ones. If your browser asks whether the page may download
+   multiple files, allow it.
 
    <img src="docs/screenshots/incoming-offer.png" width="390" alt="Ben's phone shows that Anna's laptop wants to send the folder Holiday photos, with buttons to save it to a folder, download it as a zip or decline">
 
-4. Keep both pages open until the transfer says **Sent** and **Saved**.
+4. Keep both pages open until every transfer says **Sent** or **Saved**. Closing one of them stops what is running and
+   what still waits.
 
-   ![Under Transfers, Anna's laptop shows a check mark and says that Holiday photos was sent to Ben's phone](docs/screenshots/transfer-finished.png)
+   ![Under Transfers, Anna's laptop shows a check mark and says how long sending Holiday photos to Ben's phone took and how fast it was](docs/screenshots/transfer-finished.png)
 
 ## Host it yourself
 
@@ -148,10 +154,11 @@ To build something similar, follow one transfer through the code:
 3. **Connect.** When you pick files (`web/src/source.ts`), the sender creates a WebRTC offer. The server passes the
    offer, answer and network candidates between the two devices, only within a room (`web/src/transfer.ts`).
 4. **Offer and accept.** Over the new direct channel, the sender describes the files. No content is sent until the
-   receiver accepts (`web/src/transfer.ts`).
-5. **Send in chunks.** Files go in chunks of up to 64 KiB. The receiver confirms what it has saved, and the sender
-   stays at most 16 MiB ahead. A slow disk therefore slows the sender instead of filling memory
-   (`web/src/transfer.ts`).
+   receiver accepts (`web/src/transfer.ts`) and it is the transfer's turn. The sender keeps one line per device
+   (`web/src/queue.ts`).
+5. **Send in chunks.** Files go in chunks of up to 64 KiB. The receiver confirms what it has saved, which is also what
+   the progress shows, and the sender stays at most 16 MiB ahead. A slow disk therefore slows the sender instead of
+   filling memory (`web/src/transfer.ts`).
 6. **Save to disk.** Chunks are written into the chosen folder, or streamed as a download through a service worker,
    zipped on the way if needed (`web/src/sink.ts`, `web/public/sw.js`). Incoming paths are cleaned first, so they
    cannot leave that folder (`web/src/paths.ts`).

@@ -158,6 +158,28 @@ strong {
   font-size: 1.05rem;
 }
 
+/* Several things in one card */
+
+.parts {
+  display: grid;
+  flex-basis: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.parts li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.parts li:last-child {
+  padding-bottom: 0;
+}
+
 .badge {
   display: grid;
   flex: none;
@@ -230,9 +252,16 @@ button:hover {
   box-shadow: 0 0 0 3px var(--tint);
 }
 
-button:disabled {
-  opacity: 0.5;
+/* Says what was done, there is nothing to press any more. */
+button[aria-disabled="true"] {
+  border-color: transparent;
+  background: none;
+  color: var(--accent);
   cursor: default;
+}
+
+button[aria-disabled="true"]:hover {
+  box-shadow: none;
 }
 
 :focus-visible {
@@ -283,6 +312,10 @@ button:disabled {
   color: var(--text);
 }
 
+.held .parts li {
+  border-color: var(--control);
+}
+
 .problem {
   margin-top: 0.75rem;
   padding: 0.75rem 1rem;
@@ -315,6 +348,16 @@ button:disabled {
 
 #offers strong {
   font-size: 1.2rem;
+}
+
+#offers .parts strong {
+  font-size: 1.05rem;
+}
+
+.total {
+  margin-top: 0.15rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .state {

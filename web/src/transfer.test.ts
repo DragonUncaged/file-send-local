@@ -1,5 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { Signaling } from "./signaling";
+import type { Selection } from "./source";
 import { Transfer, Transfers, type Entry } from "./transfer";
 
 class TestChannel {
@@ -40,6 +41,8 @@ class TestConnection {
 
   async setRemoteDescription(): Promise<void> {}
 
+  async addIceCandidate(): Promise<void> {}
+
   async createAnswer(): Promise<RTCSessionDescriptionInit> {
     return { type: "answer" };
   }
@@ -47,13 +50,17 @@ class TestConnection {
   close(): void {}
 }
 
-function transfer(direction: "send" | "receive") {
+/** turns: whether the other page takes turns, as its half of the handshake says. */
+function transfer(direction: "send" | "receive", selection?: Selection, turns = true) {
   const channel = new TestChannel();
   const connection = new TestConnection(channel);
   const closed = vi.fn();
   vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return connection; }));
   const signaling = { iceServers: [], signal: vi.fn() } as unknown as Signaling;
-  const instance = new Transfer(direction, { id: "peer", name: "Peer", kind: "desktop" }, "id", signaling, closed);
+  const instance = new Transfer(direction, { id: "peer", name: "Peer", kind: "desktop" }, "id", signaling, () => {
+    if (instance.finished) closed();
+  }, selection);
+  instance.takesTurns = turns;
   if (direction === "receive") {
     connection.ondatachannel?.({ channel });
     channel.onopen?.();
@@ -75,19 +82,24 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("receives both colliding files and a directory tree larger than the message window", async () => {
-  const receiver = transfer("receive");
-  const sender = transfer("send");
+/** Two ends that hear each other. */
+function connected(selection: Selection, turns = true) {
+  const receiver = transfer("receive", undefined, turns);
+  const sender = transfer("send", selection, turns);
   sender.channel.send.mockImplementation((data) => {
     queueMicrotask(() => receiver.channel.deliver(typeof data === "string" ? data : new Uint8Array(data).buffer));
   });
   receiver.channel.send.mockImplementation((data) => {
     queueMicrotask(() => sender.channel.deliver(data as string));
   });
-
-  const dirs = Array.from({ length: 300 }, (_, i) => `photos/empty-${i}`);
   const offered = receiver.instance.runReceive();
-  const sending = sender.instance.runSend({
+  sender.instance.offer(1);
+  return { receiver, sender, offered };
+}
+
+test("receives both colliding files and a directory tree larger than the message window", async () => {
+  const dirs = Array.from({ length: 300 }, (_, i) => `photos/empty-${i}`);
+  const { receiver, sender, offered } = connected({
     name: "photos",
     dirs,
     files: [
@@ -106,19 +118,100 @@ test("receives both colliding files and a directory tree larger than the message
     await ready;
     saved = await collect(entries);
   });
-  await vi.waitFor(() => expect(sender.channel.send).toHaveBeenCalledTimes(257));
+  await vi.waitFor(() => expect(sender.instance.status).toBe("accepted"));
+  sender.instance.start();
+  // The offer, the start and one window of folders.
+  await vi.waitFor(() => expect(sender.channel.send).toHaveBeenCalledTimes(258));
   expect(receiver.instance.status).toBe("transferring");
   startSaving();
   await saving;
-  await sending;
 
-  expect(sender.instance.status).toBe("done");
+  await vi.waitFor(() => expect(sender.instance.status).toBe("done"));
   expect(receiver.instance.status).toBe("done");
   expect(saved).toEqual({
     ...Object.fromEntries(dirs.map((dir) => [dir, []])),
     "photos/a_b.jpg": [12],
     "photos/a_b (2).jpg": [34],
   });
+});
+
+const three: Selection = {
+  name: "three",
+  dirs: [],
+  files: ["a", "b", "c"].map((name) => ({ path: name, file: new File([name], name) })),
+  single: false,
+  size: 3,
+};
+
+test("an accepted transfer sends and saves nothing before its turn", async () => {
+  const { receiver, sender, offered } = connected(three);
+  await offered;
+  const save = vi.fn(async (entries: AsyncIterable<Entry>) => { await collect(entries); });
+  const saving = receiver.instance.accept(save);
+  await vi.waitFor(() => expect(sender.instance.status).toBe("accepted"));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(sender.channel.send).toHaveBeenCalledTimes(1); // the offer
+  expect(receiver.instance.status).toBe("accepted");
+  expect(save).not.toHaveBeenCalled();
+
+  sender.instance.start();
+  await saving;
+  expect(receiver.instance.status).toBe("done");
+});
+
+test("counts a file on the sending side only once the receiver has acknowledged its end", async () => {
+  const { instance, channel } = transfer("send", three);
+  instance.offer(1);
+  await vi.waitFor(() => expect(instance.status).toBe("waiting"));
+  channel.control({ t: "accept" });
+  await vi.waitFor(() => expect(instance.status).toBe("accepted"));
+  instance.start();
+  // Offer, start, three messages for each file and the end of all of it.
+  await vi.waitFor(() => expect(channel.send).toHaveBeenCalledTimes(12));
+  expect(instance.filesDone).toBe(0);
+  for (const [frames, files] of [[2, 0], [3, 1], [8, 2], [9, 3]] as const) {
+    channel.control({ t: "ack", bytes: files, frames });
+    expect(instance.filesDone).toBe(files);
+  }
+  instance.cancel();
+});
+
+test("counts the files on the receiving side as they are saved", async () => {
+  const { receiver, sender, offered } = connected(three);
+  await offered;
+  const counts: number[] = [];
+  const saving = receiver.instance.accept(async (entries) => {
+    for await (const entry of entries) {
+      counts.push(receiver.instance.filesDone);
+      for await (const chunk of entry.data) void chunk;
+    }
+  });
+  await vi.waitFor(() => expect(sender.instance.status).toBe("accepted"));
+  sender.instance.start();
+  await saving;
+  expect(counts).toEqual([0, 1, 2]);
+  expect(receiver.instance.filesDone).toBe(3);
+  await vi.waitFor(() => expect(sender.instance.status).toBe("done"));
+  expect(sender.instance.filesDone).toBe(3);
+});
+
+test("a page from before there were turns gets no start message, and its content is taken right away", async () => {
+  const { receiver, sender, offered } = connected(three, false);
+  await offered;
+  const saving = receiver.instance.accept(async (entries) => { await collect(entries); });
+  expect(receiver.instance.status).toBe("transferring");
+  await vi.waitFor(() => expect(sender.instance.status).toBe("accepted"));
+  sender.instance.start();
+  await saving;
+  expect(receiver.instance.status).toBe("done");
+  expect(sender.channel.send.mock.calls.map(([data]) => data)).not.toContain('{"t":"start"}');
+});
+
+test("an item taken out of the line leaves the other device too", async () => {
+  const { receiver, sender, offered } = connected(three);
+  await offered;
+  sender.instance.remove();
+  await vi.waitFor(() => expect(receiver.instance.status).toBe("removed"));
 });
 
 test("rejects file data while waiting for consent, even when sending an error fails", async () => {
@@ -141,6 +234,7 @@ test("cannot complete an accepted selection with missing entries", async () => {
   await offered;
 
   const saving = instance.accept(async (entries) => { await collect(entries); });
+  channel.control({ t: "start" });
   channel.control({ t: "dir", path: "folder/empty" });
   channel.control({ t: "done" });
   await saving;
@@ -166,25 +260,34 @@ test.each([false, true])("keeps the receive slot after opening only if a valid o
   }
 });
 
-test("limits the pending offers from one peer and leaves room for others", () => {
+test("limits the unanswered offers from one peer, says so, and leaves room for others", () => {
   vi.stubGlobal("RTCPeerConnection", vi.fn(function () { return new TestConnection(new TestChannel()); }));
-  const signaling = { iceServers: [], signal: vi.fn() } as unknown as Signaling;
+  const signal = vi.fn();
   const pending: Transfer[] = [];
-  const transfers = new Transfers(signaling, (instance) => pending.push(instance));
+  const transfers = new Transfers({ iceServers: [], signal } as unknown as Signaling, (instance) => pending.push(instance));
   const first = { id: "first", name: "First peer", kind: "desktop" } as const;
   const second = { id: "second", name: "Second peer", kind: "desktop" } as const;
-  const offer = { type: "offer" };
+  const sdp = { type: "offer" };
 
   try {
-    for (let i = 0; i < 21; i++) transfers.handleSignal(first, { sid: String(i), sdp: offer });
-    transfers.handleSignal(second, { sid: "second", sdp: offer });
-    expect(pending.map((instance) => instance.peer.id)).toEqual(["first", "first", "second"]);
+    for (let i = 0; i < 13; i++) transfers.handleSignal(first, { sid: String(i), sdp });
+    transfers.handleSignal(second, { sid: "second", sdp });
+    expect(pending.map((instance) => instance.peer.id)).toEqual([...Array<string>(12).fill("first"), "second"]);
+    expect(signal).toHaveBeenCalledExactlyOnceWith("first", { sid: "12", full: true });
 
     pending[0]!.cancel();
-    transfers.handleSignal(first, { sid: "new", sdp: offer });
+    transfers.handleSignal(first, { sid: "new", sdp });
     expect(pending.at(-1)?.peer.id).toBe("first");
-    expect(pending).toHaveLength(4);
+    expect(pending).toHaveLength(14);
   } finally {
     for (const instance of pending) instance.cancel();
   }
+});
+
+test("an offer the other page has no room for fails in plain words", async () => {
+  const { instance } = transfer("send", three);
+  instance.offer(1);
+  await instance.handleSignal({ sid: "id", full: true });
+  expect(instance.status).toBe("failed");
+  expect(instance.error).toMatch(/Peer has too many offers/);
 });

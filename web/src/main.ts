@@ -1,59 +1,21 @@
 import "./style.css";
-import { carriesFiles, destination, Outbox } from "./outbox";
-import { formatContents, formatSize, safePath } from "./paths";
+import { carriesFiles, destination, Outbox, type Chosen } from "./outbox";
+import { formatContents } from "./paths";
 import { Signaling, type Peer } from "./signaling";
-import { canSaveToFolder, download, downloadBlocked, downloadWorker, pickFolder, saveToFolder } from "./sink";
+import { canSaveToFolder, downloadWorker, pickFolder } from "./sink";
 import { canPickFolder, fromDirectory, fromDrop, fromInput } from "./source";
-import { Speed, timeLeft } from "./speed";
-import { Transfers, type Transfer } from "./transfer";
+import { Transfers } from "./transfer";
+import { TransferList } from "./transferlist";
+import { $, announce, button, el, icon, part, showParts, type Part } from "./ui";
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const nameInput = $<HTMLInputElement>("name");
 const networkLabel = $("network");
 const statusLine = $("status");
 const problemLine = $("problem");
 const deviceList = $("devices");
 const emptyState = $("empty");
-const offerList = $("offers");
-const transferList = $("transfers");
-const transferSection = $("transfers-section");
 const filePicker = $<HTMLInputElement>("pick-files");
 const folderPicker = $<HTMLInputElement>("pick-folder");
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text; // device and file names are never parsed as HTML
-  return node;
-}
-
-function button(label: string, onClick: () => void, className = ""): HTMLButtonElement {
-  const node = el("button", className, label);
-  node.type = "button";
-  node.onclick = onClick;
-  return node;
-}
-
-function icon(name: string): HTMLSpanElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("aria-hidden", "true");
-  svg.append(document.createElementNS("http://www.w3.org/2000/svg", "use"));
-  const badge = el("span", "badge");
-  badge.append(svg);
-  setIcon(badge, name);
-  return badge;
-}
-
-function setIcon(badge: HTMLElement, name: string): void {
-  badge.querySelector("use")!.setAttribute("href", `#icon-${name}`);
-}
-
-/** Tells screen readers about a change that is only visible on screen. */
-function announce(text: string): void {
-  const line = el("p", "", text);
-  $("announcer").append(line);
-  setTimeout(() => line.remove(), 5000);
-}
 
 function tell(problem: string): void {
   problemLine.textContent = problem;
@@ -126,6 +88,7 @@ const signaling = new Signaling(nameInput.value, deviceKind(), {
     }
     peers = list;
     outbox.setPeers(list);
+    transfers.queue.setPeers(online ? list : null);
     renderDevices();
   },
   onSignal: (from, data) => transfers.handleSignal(from, data),
@@ -135,8 +98,12 @@ const signaling = new Signaling(nameInput.value, deviceKind(), {
   },
 });
 
-const transfers = new Transfers(signaling, showTransfer);
-const outbox = new Outbox((peer, selection) => transfers.send(peer, selection), scheduleDevices, tell);
+const transfers = new Transfers(signaling, (transfer) => transferList.add(transfer));
+const transferList = new TransferList(transfers.queue, () => outbox.choosing);
+const outbox = new Outbox((peer) => transfers.reserve(peer), scheduleDevices, tell);
+window.addEventListener("beforeunload", (event) => {
+  if (transferList.busy || outbox.onTheirWay.length > 0) event.preventDefault(); // leaving would cut them off
+});
 
 type Card = { row: HTMLLIElement; update(peer: Peer | undefined): void };
 const cards = new Map<string, Card>();
@@ -218,9 +185,13 @@ function deviceCard(peer: Peer): Card {
         node.hidden = outbox.choosing;
         node.setAttribute("aria-label", `${node.textContent} to ${peer.name}`);
       }
+      const added = outbox.goingTo.some((p) => p.id === peer.id);
       chooseButton.hidden = !outbox.choosing;
-      chooseButton.disabled = outbox.reading?.to === null;
-      chooseButton.setAttribute("aria-label", `Send here, to ${peer.name}`);
+      chooseButton.textContent = added ? "Added" : "Send here";
+      chooseButton.classList.toggle("primary", !added);
+      // Not disabled, which would lose the focus of whoever just pressed it.
+      chooseButton.setAttribute("aria-disabled", String(added));
+      chooseButton.setAttribute("aria-label", `${chooseButton.textContent}, to ${peer.name}`);
     },
   };
 }
@@ -258,31 +229,76 @@ $("address-hint").hidden = !localOnly;
 // --- what waits for a device -------------------------------------------
 
 const heldPanel = $("held");
-const heldClear = $("held-clear");
-heldClear.onclick = () => {
-  outbox.clear();
+const heldParts = new Map<Chosen, Part>();
+let announced: readonly Chosen[] = [];
+
+/** Everything in the panel: what waits for a device, then what is still read for one. */
+function heldItems(): Chosen[] {
+  return [...outbox.waiting, ...outbox.onTheirWay];
+}
+
+$("held-clear").onclick = () => {
+  if (outbox.goingTo.length > 0) outbox.clear();
+  else heldItems().forEach((chosen) => outbox.remove(chosen));
   $("devices-title").focus();
 };
-let shownHeld: Outbox["held"] = null;
+
+function describeChosen({ selection, files }: Chosen): string {
+  return selection ? formatContents(files, selection.size) : `${files.toLocaleString("en")} files so far`;
+}
+
+function names(peers: readonly { name: string }[]): string {
+  const all = peers.map((p) => p.name);
+  return all.length > 1 ? `${all.slice(0, -1).join(", ")} and ${all.at(-1)}` : (all[0] ?? "");
+}
+
+function heldHint(items: Chosen[]): string {
+  const { waiting, goingTo } = outbox;
+  const them = waiting.length > 1 ? "them" : "it";
+  if (goingTo.length > 0) return `Going to ${names(goingTo)}. Tap another device to send ${them} there too.`;
+  if (waiting.length === 0) return items.length > 1 ? "" : `It goes to ${names(items[0]!.places.map((p) => p.peer))} next.`;
+  if (peers.length === 0) return "Ready to send. Choose a device when one appears.";
+  return waiting.every((w) => w.selection) ? `Ready. Which device should get ${them}?` : `Which device should get ${them}?`;
+}
 
 function renderHeld(): void {
-  const { held, reading } = outbox;
-  heldPanel.hidden = !held && !reading;
-  if (reading) {
-    $("held-name").textContent = "Reading what you chose…";
-    $("held-contents").textContent = `${reading.files.toLocaleString("en")} files so far`;
-    $("held-hint").textContent = reading.to ? `It goes to ${reading.to.name} next.` : "You can choose a device when this is done.";
-  } else if (held) {
-    $("held-name").textContent = held.name;
-    $("held-contents").textContent = formatContents(held.files.length, held.size);
-    $("held-hint").textContent = peers.length > 0 ? "Ready. Which device should get it?" : "Ready to send. Choose a device when one appears.";
+  const items = heldItems();
+  const [first] = items;
+  const { waiting, goingTo } = outbox;
+  const several = items.length > 1;
+  heldPanel.hidden = !first;
+  if (first) {
+    const read = items.flatMap((item) => item.selection ?? []);
+    const files = items.reduce((sum, item) => sum + item.files, 0);
+    $("held-name").textContent = several ? `${items.length} items` : (first.selection?.name ?? "Reading what you chose…");
+    $("held-contents").textContent = !several
+      ? describeChosen(first)
+      : read.length === items.length
+        ? formatContents(files, read.reduce((sum, s) => sum + s.size, 0))
+        : `${files.toLocaleString("en")} files so far`;
+    $("held-hint").textContent = heldHint(items);
+    $("held-clear").textContent = goingTo.length > 0 ? "Done" : several ? "Clear all" : first.selection ? "Clear" : "Cancel";
   }
-  heldClear.textContent = reading ? "Cancel" : "Clear";
-  if (held && held !== shownHeld) {
-    announce(`${held.name} is ready to send. Choose a device.`);
+
+  showParts($("held-parts"), heldParts, several ? items : [], (chosen) => part("Remove", () => outbox.remove(chosen)), $("held-clear"));
+  $("held-parts").hidden = !several;
+  for (const [chosen, { name, contents, button }] of heldParts) {
+    const to = names(chosen.places.map((p) => p.peer));
+    name.textContent = chosen.selection?.name ?? "Reading…";
+    contents.textContent = describeChosen(chosen) + (to && !outbox.waiting.includes(chosen) ? `, for ${to}` : "");
+    // What a device already has in its line is removed there.
+    button.hidden = goingTo.length > 0 && Boolean(chosen.selection);
+    button.textContent = chosen.selection ? "Remove" : "Cancel";
+    button.setAttribute("aria-label", `${button.textContent} ${name.textContent}`);
+  }
+
+  const ready = waiting.filter((w) => w.selection);
+  for (const chosen of ready) {
+    if (announced.includes(chosen)) continue;
+    announce(`${chosen.selection!.name} is ready to send. Choose a device.`);
     heldPanel.scrollIntoView({ block: "nearest" });
   }
-  shownHeld = held;
+  announced = ready;
 }
 
 // --- drag and drop -----------------------------------------------------
@@ -342,161 +358,5 @@ window.addEventListener("drop", (event) => {
   setDragging(null);
   void outbox.add(to, (found, signal) => fromDrop(data, found, signal));
 });
-
-// --- transfers ---------------------------------------------------------
-
-const running = new Set<Transfer>();
-window.addEventListener("beforeunload", (event) => {
-  if (running.size > 0) event.preventDefault(); // leaving would cut them off
-});
-
-function showTransfer(transfer: Transfer): void {
-  const { peer } = transfer;
-  const sending = transfer.direction === "send";
-  const row = el("li", "card transfer");
-  row.tabIndex = -1;
-  const badge = icon(sending ? "send" : "receive");
-  const about = el("div", "about");
-  const title = el("p", "muted");
-  const name = el("strong");
-  const contents = el("p", "muted");
-  const progress = el("progress");
-  const state = el("p", "state");
-  const actions = el("div", "actions");
-  about.append(title, name, contents, progress, state);
-  row.append(badge, about, actions);
-  /** A problem with this device's own answer, e.g. the folder picker failed. */
-  let notice = "";
-  let shownStatus: Transfer["status"] | undefined;
-  /** Why this page cannot download the transfer, once that is known. */
-  let blocked: string | null = null;
-  const speed = new Speed();
-  let pace = "";
-  let ticker: ReturnType<typeof setInterval> | undefined;
-
-  const acceptInto = async (save: () => Promise<void>) => {
-    try {
-      notice = "";
-      await save();
-    } catch (error) {
-      notice = error instanceof Error ? error.message : String(error);
-    }
-    update();
-  };
-  const saveToPickedFolder = () =>
-    acceptInto(async () => {
-      const folder = await pickFolder();
-      if (folder) await transfer.accept((entries) => saveToFolder(folder, entries));
-    });
-  const saveAsDownload = () =>
-    acceptInto(async () => {
-      const reason = await downloadBlocked(transfer.size);
-      if (reason) throw new Error(reason);
-      const name = safePath(transfer.name).replaceAll("/", "_");
-      return transfer.accept((entries, signal) => download(name, transfer.single, transfer.size, entries, signal));
-    });
-
-  // On a clock rather than with the progress, so a stall shows as one.
-  const measure = () => {
-    speed.add(performance.now(), transfer.bytes);
-    const rate = speed.current;
-    if (rate === undefined) pace = "";
-    else if (rate === 0) pace = " · stalled";
-    else pace = ` · ${formatSize(rate)}/s · ${timeLeft(transfer.size - transfer.bytes, rate)}`;
-    update();
-  };
-
-  const update = () => {
-    const { status, files, size, bytes } = transfer;
-    title.textContent = status === "offered" ? `${peer.name} wants to send you` : sending ? `To ${peer.name}` : `From ${peer.name}`;
-    name.textContent = transfer.name;
-    contents.textContent = transfer.name && formatContents(files, size);
-    progress.hidden = status !== "transferring";
-    progress.value = size > 0 ? Math.min(bytes / size, 1) : 0;
-    progress.setAttribute("aria-label", `Progress of ${transfer.name}`);
-
-    const text: Record<Transfer["status"], string> = {
-      connecting: "Connecting…",
-      waiting: `Waiting for ${peer.name} to accept…`,
-      offered: "",
-      transferring: `${formatSize(bytes)} of ${formatSize(size)}${pace}`,
-      done: sending ? "Sent." : "Saved.",
-      declined: sending ? `${peer.name} declined.` : "Declined.",
-      cancelled: transfer.error || "Cancelled.",
-      failed: transfer.error || "The transfer failed.",
-    };
-    // A notice is about answering the offer; once that is settled the status speaks.
-    state.textContent = (status === "offered" && (notice || blocked)) || text[status];
-
-    // Progress repaints many times a second. Swapping a button out between
-    // press and release would swallow the click, so the buttons are only
-    // rebuilt when the status calls for different ones.
-    if (status === shownStatus) return;
-    shownStatus = status;
-    row.dataset.status = status;
-    if (transfer.finished) running.delete(transfer);
-    else running.add(transfer);
-    clearInterval(ticker);
-    if (status === "transferring") {
-      ticker = setInterval(measure, 500);
-      measure();
-    }
-
-    const focused = row.contains(document.activeElement);
-    actions.replaceChildren();
-    if (status === "offered") {
-      announce(`${peer.name} wants to send you ${transfer.name}, ${formatContents(files, size)}.`);
-      void downloadBlocked(size).then((reason) => {
-        blocked = reason;
-        update();
-      });
-      const downloadLabel = transfer.single ? "Download" : "Download as zip";
-      if (canSaveToFolder) actions.append(button("Save to folder…", saveToPickedFolder, "primary"));
-      actions.append(button(downloadLabel, saveAsDownload, canSaveToFolder ? "" : "primary"));
-      actions.append(button("Decline", () => transfer.decline()));
-    } else if (!transfer.finished) {
-      actions.append(button("Cancel", () => transfer.cancel()));
-    } else {
-      setIcon(badge, status === "done" ? "done" : status === "failed" ? "failed" : "stopped");
-      announce(`${state.textContent} ${transfer.name}, ${sending ? "to" : "from"} ${peer.name}.`);
-      actions.append(
-        button("Dismiss", () => {
-          row.remove();
-          transferSection.hidden = transferList.childElementCount === 0;
-          $(transferSection.hidden ? "devices-title" : "transfers-title").focus();
-        }),
-      );
-    }
-
-    // What needs an answer goes above everything else on the page.
-    const list = !sending && (status === "connecting" || status === "offered") ? offerList : transferList;
-    const moved = row.parentElement !== list;
-    if (moved) list.prepend(row);
-    transferSection.hidden = transferList.childElementCount === 0;
-    if (focused) row.focus({ preventScroll: true }); // its buttons are gone; keep the place
-    // Just sent or accepted here: show it, on a phone it starts below the fold.
-    // By "waiting" the row has grown to its full height.
-    if (status === "waiting" || (moved && list === transferList && !transfer.finished)) row.scrollIntoView({ block: "nearest" });
-    const waiting = offerList.querySelectorAll('[data-status="offered"]').length;
-    document.title = waiting > 0 ? `(${waiting}) file-send-local` : "file-send-local";
-  };
-
-  // Progress changes with every chunk; repaint at most once a frame. A new
-  // status shows at once: a tab in the background gets no frames, and that is
-  // where an offer has to reach the tab's title.
-  let scheduled = false;
-  transfer.onChange = () => {
-    if (transfer.status !== shownStatus) return update();
-    if (scheduled) return;
-    scheduled = true;
-    requestAnimationFrame(() => {
-      scheduled = false;
-      update();
-    });
-  };
-
-  update();
-  transfer.onChange(); // the name is only set once this returns
-}
 
 renderDevices();

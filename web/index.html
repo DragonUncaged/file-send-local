@@ -46,6 +46,7 @@
             <p id="held-hint"></p>
           </div>
           <button id="held-clear" type="button"></button>
+          <ul id="held-parts" class="parts" hidden></ul>
         </div>
 
         <ul id="devices" class="cards"></ul>
@@ -65,6 +66,9 @@
 
       <section aria-labelledby="transfers-title" id="transfers-section" hidden>
         <h2 id="transfers-title" tabindex="-1">Transfers</h2>
+        <p id="send-total" class="total" hidden></p>
+        <p id="receive-total" class="total" hidden></p>
+        <p id="download-hint" class="muted" hidden>If your browser asks whether this page may download multiple files, allow it.</p>
         <ul id="transfers" class="cards"></ul>
       </section>
     </main>
