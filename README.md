@@ -36,6 +36,7 @@ not load, allow the port in the computer's firewall.
 ## Use it
 
 1. Open the page on both devices. Each one appears in the other's list. You can change the name under **This device**.
+   The button at the top right switches between light and dark mode.
 
 2. To send, click **Send files** or **Send folder** next to the other device, or drop files and folders anywhere on the
    page. If the page lists several devices, drop onto the one you want, or drop anywhere and then click **Send here**
@@ -45,6 +46,8 @@ not load, allow the port in the computer's firewall.
 
    You can add more at any time. What goes to one device is sent one after the other, and you can remove whatever still
    waits. Different devices do not wait for each other.
+
+   ![Anna's laptop in dark mode, sending three folders to Ben's phone. Birthday videos shows its progress, speed and time left. Holiday photos is next in line and Garden plans is 2nd in line, each with a Remove button](docs/screenshots/queue.png)
 
 3. To receive, check the sender, name, file count and size. Then choose **Save to folder…** (where the browser has
    it), **Download** for one file, or **Download as zip**. **Decline** refuses it. When one device offers you several

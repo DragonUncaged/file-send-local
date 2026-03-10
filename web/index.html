@@ -7,12 +7,15 @@
     <meta name="description" content="Share files and whole folders between devices on the same network, straight from the browser." />
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <title>file-send-local</title>
+    <script src="/theme.js"></script>
   </head>
   <body>
     <svg hidden>
       <symbol id="icon-desktop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="1.5" /><path d="M2 19.5h20" /></symbol>
       <symbol id="icon-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M11 18.5h2" /></symbol>
       <symbol id="icon-tablet" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2.5" /><path d="M10.5 18h3" /></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z" /></symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4m0-13.4-1.4 1.4M6.7 17.3l-1.4 1.4" /></symbol>
       <symbol id="icon-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6" /></symbol>
       <symbol id="icon-receive" viewBox="0 0 24 24"><path d="M12 5v14m-6-6 6 6 6-6" /></symbol>
       <symbol id="icon-done" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5" /></symbol>
@@ -24,6 +27,10 @@
 
     <header>
       <h1><img src="/icon.svg" alt="" width="36" height="36" draggable="false" /> file-send-local</h1>
+      <button id="theme" type="button" aria-label="Switch between light and dark mode">
+        <svg class="moon" aria-hidden="true"><use href="#icon-moon" /></svg>
+        <svg class="sun" aria-hidden="true"><use href="#icon-sun" /></svg>
+      </button>
       <p>Send files and whole folders straight to another device on your network.</p>
     </header>
 

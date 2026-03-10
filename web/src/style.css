@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --bg: #f3f6f6;
   --card: #ffffff;
   --text: #14201f;
@@ -15,21 +16,21 @@
   line-height: 1.45;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e1514;
-    --card: #182120;
-    --text: #e6eeec;
-    --muted: #9fb0ad;
-    --line: #2b3836;
-    --control: #6f827e;
-    --accent: #2dd4bf;
-    --accent-text: #06231f;
-    --tint: #143a36;
-    --danger: #ff9c8f;
-    --danger-tint: #3b1d1a;
-    --shadow: none;
-  }
+/* Set by public/theme.js, from the device's setting or the button. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0e1514;
+  --card: #182120;
+  --text: #e6eeec;
+  --muted: #9fb0ad;
+  --line: #2b3836;
+  --control: #6f827e;
+  --accent: #2dd4bf;
+  --accent-text: #06231f;
+  --tint: #143a36;
+  --danger: #ff9c8f;
+  --danger-tint: #3b1d1a;
+  --shadow: none;
 }
 
 * {
@@ -67,7 +68,36 @@ h2 {
   font-size: 1.1rem;
 }
 
+header {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0 0.5rem;
+}
+
+#theme {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  /* The icon lines up with the cards; the room to press it reaches further. */
+  margin: -0.25rem -0.6rem -0.25rem 0;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+}
+
+#theme svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+
+:root[data-theme="dark"] .moon,
+:root:not([data-theme="dark"]) .sun {
+  display: none;
+}
+
 header p {
+  grid-column: 1 / -1;
   margin-top: 0.4rem;
   color: var(--muted);
   font-size: 1.05rem;
