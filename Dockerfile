@@ -5,17 +5,17 @@
 FROM node:22-alpine AS web
 WORKDIR /app/web
 RUN npm install -g pnpm@11
-COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+COPY apps/web/package.json apps/web/pnpm-lock.yaml apps/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
-COPY web/ ./
+COPY apps/web/ ./
 RUN pnpm build
 
 # --- Stage 2: backend --------------------------------------------------------
 FROM golang:1.26-alpine AS server
 WORKDIR /app
-COPY go.mod go.sum ./
+COPY apps/server/go.mod apps/server/go.sum ./
 RUN go mod download
-COPY . .
+COPY apps/server/ ./
 COPY --from=web /app/web/dist ./internal/webui/dist
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /file-send-local ./cmd/server
 

@@ -22,8 +22,9 @@ export type SignalingEvents = {
 
 /**
  * The server disconnects a device that sends more than a burst of 120
- * messages and 30 a second after that (internal/httpapi/ws.go). Starting many
- * transfers at once can reach that, so this page stays a little below it.
+ * messages and 30 a second after that
+ * (apps/server/internal/httpapi/ws.go). Starting many transfers at once can
+ * reach that, so this page stays a little below it.
  */
 const BURST = 100;
 const PER_SECOND = 25;

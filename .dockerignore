@@ -1,7 +1,7 @@
 .git
 .env
 bin/
-web/node_modules
-web/dist
-internal/webui/dist
+apps/web/node_modules
+apps/web/dist
+apps/server/internal/webui/dist
 README.md

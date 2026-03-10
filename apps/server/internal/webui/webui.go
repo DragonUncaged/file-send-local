@@ -1,5 +1,5 @@
 // Package webui embeds the built frontend (a Vite static build). The build
-// pipeline copies web/dist into dist/ before compiling the server, so the
+// pipeline copies apps/web/dist into dist/ before compiling the server, so the
 // final binary is fully self-contained.
 package webui
 

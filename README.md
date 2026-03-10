@@ -149,31 +149,41 @@ Transfers have been tested in Chrome on macOS. The rest of the table follows MDN
 
 To build something similar, follow one transfer through the code:
 
-1. **Join a room.** The page opens a WebSocket (`web/src/signaling.ts`, `internal/httpapi/ws.go`). The server finds
-   the visitor's address (`internal/httpapi/clientip.go`) and turns it into a room: one per public IPv4 address or
-   IPv6 /64, and `local` for private addresses (`internal/hub`).
+1. **Join a room.** The page opens a WebSocket (`apps/web/src/signaling.ts`, `apps/server/internal/httpapi/ws.go`). The
+   server finds the visitor's address (`apps/server/internal/httpapi/clientip.go`) and turns it into a room: one per
+   public IPv4 address or IPv6 /64, and `local` for private addresses (`apps/server/internal/hub`).
 2. **See devices.** The hub sends the newcomer the list of devices and tells the others when one joins, leaves or is
-   renamed (`internal/hub/hub.go`).
-3. **Connect.** When you pick files (`web/src/source.ts`), the sender creates a WebRTC offer. The server passes the
-   offer, answer and network candidates between the two devices, only within a room (`web/src/transfer.ts`).
+   renamed (`apps/server/internal/hub/hub.go`).
+3. **Connect.** When you pick files (`apps/web/src/source.ts`), the sender creates a WebRTC offer. The server passes the
+   offer, answer and network candidates between the two devices, only within a room (`apps/web/src/transfer.ts`).
 4. **Offer and accept.** Over the new direct channel, the sender describes the files. No content is sent until the
-   receiver accepts (`web/src/transfer.ts`) and it is the transfer's turn. The sender keeps one line per device
-   (`web/src/queue.ts`).
+   receiver accepts (`apps/web/src/transfer.ts`) and it is the transfer's turn. The sender keeps one line per device
+   (`apps/web/src/queue.ts`).
 5. **Send in chunks.** Files go in chunks of up to 64 KiB. The receiver confirms what it has saved, which is also what
    the progress shows, and the sender stays at most 16 MiB ahead. A slow disk therefore slows the sender instead of
-   filling memory (`web/src/transfer.ts`).
+   filling memory (`apps/web/src/transfer.ts`).
 6. **Save to disk.** Chunks are written into the chosen folder, or streamed as a download through a service worker,
-   zipped on the way if needed (`web/src/sink.ts`, `web/public/sw.js`). Incoming paths are cleaned first, so they
-   cannot leave that folder (`web/src/paths.ts`).
+   zipped on the way if needed (`apps/web/src/sink.ts`, `apps/web/public/sw.js`). Incoming paths are cleaned first, so
+   they cannot leave that folder (`apps/web/src/paths.ts`).
 
 The server only needs to know who is connected right now, so there is no database. File bytes never reach it, so there
-is no file storage. The web page is embedded in the Go binary (`internal/webui`), which leaves one file to run.
+is no file storage. The web page is embedded in the Go binary (`apps/server/internal/webui`), which leaves one file to
+run.
 
 ## Work on the code
 
-After `make build`, run `make dev-api` and `make dev-web` in two terminals, then open http://localhost:5173. Before
-you send a change, run `make test` (Go and web tests) and `make lint`. The entry points are `cmd/server/main.go` and
-`web/src/main.ts`.
+After `make build`, run `make dev-api` and `make dev-web` in two terminals, then open http://localhost:5173. Before you
+send a change, run `make test` (Go and web tests) and `make lint`. The entry points are `apps/server/cmd/server/main.go`
+and `apps/web/src/main.ts`.
+
+```
+apps/server/   the Go server
+apps/web/      the web page
+docs/          the screenshots in this README
+```
+
+Each folder in `apps/` is a complete app with its own dependencies. A further one, such as a mobile app, gets its own
+folder there, for example `apps/mobile`. The files that build and host everything stay at the top.
 
 ## Credit and license
 
